@@ -253,17 +253,21 @@ failures from intentional stops:
 |---:|---|---|
 | `0` | Graceful shutdown after the drain and teardown complete | Treat as a clean stop; restart only under an explicit always/restart policy. |
 | `1` | Fatal startup/runtime error | Alert and fix the cause before retrying. |
-| `2` | Telegram rejected `BOT_TOKEN` | Replace the token before restarting. |
-| `3` | Persistent Stellar RPC failures reached the configured threshold | A bounded automatic restart is expected; alert if it repeats. |
+| `2` | Telegram rejected `BOT_TOKEN` (HTTP 401 on `getMe`, `getUpdates`, or `setWebhook`) | Replace the token before restarting. |
+| `3` | Persistent Stellar RPC failures reached `CONSECUTIVE_FAILURE_EXIT_THRESHOLD` | A bounded automatic restart is expected; alert if it repeats. |
 | `4` | CLI usage/input error | Fix the invocation or input; do not retry unchanged. |
 | `130` | A second `SIGINT` forced exit during the graceful-shutdown drain | Intentional operator stop, not an application crash. |
 | `143` | A second `SIGTERM` forced exit during the graceful-shutdown drain | Intentional stop/deploy termination, not an application crash. |
 
-Codes `2`, `3`, and `4` are currently reserved: they are documented in the
-exit-code taxonomy (`src/exitCodes.ts`) ahead of their wiring so the numbering
-stays stable for supervisors, but no code path emits them yet. A test
-(`tests/exit-codes.test.mjs`) requires every documented code to have a call
-site — passed to `process.exit()` or returned by a CLI — or an explicit
+`CONSECUTIVE_FAILURE_EXIT_THRESHOLD` defaults to `0` (disabled), preserving the
+fail-soft poll loop with structured warnings at `5, 10, 25, 50, 100` consecutive
+failed cycles. Set it to a positive integer to opt into exit code `3`: once that
+many full cycles fail in a row, the process drains, flushes the cursor, and exits
+deliberately so the supervisor can restart it with a fresh RPC connection and
+reset backoff.
+
+A test (`tests/exit-codes.test.mjs`) requires every documented code to have a
+call site — passed to `process.exit()` or returned by a CLI — or an explicit
 reserved entry with a reason, so a code cannot silently stay dead or become
 emitted without the reserved entry being removed.
 

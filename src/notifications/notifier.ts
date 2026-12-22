@@ -7,6 +7,7 @@
  * Public API (all re-exported from `src/bot.ts` for backwards compatibility):
  *   - {@link SendExtra}                   — extra options a caller attaches to a send
  *   - {@link PERMANENT_SEND_ERROR_CODES}  — stable reason codes for permanent send failures
+ *   - {@link isTelegramAuthFailure}       — classifier for Telegram 401 token rejection
  *   - {@link isBotBlockedError}           — classifier for Telegram 403 bot-blocked failures
  *   - {@link isChatNotFoundError}         — classifier for Telegram 400 chat-not-found failures
  *   - {@link classifyPermanentSendError}  — unified permanent-error classifier
@@ -404,6 +405,23 @@ function extractTelegramErrorText(err: unknown): { errorCode?: number; text: str
     errorCode: typeof record.error_code === "number" ? record.error_code : undefined,
     text,
   };
+}
+
+/**
+ * True when Telegram rejected the bot's credentials (HTTP 401 Unauthorized).
+ *
+ * grammy surfaces Bot API failures as `GrammyError` with `error_code` and
+ * `description` from Telegram, so a rejected `BOT_TOKEN` on `getMe`,
+ * `getUpdates`, or `setWebhook` carries `error_code: 401`. Duck-typed errors
+ * carrying only a description are matched on the phrasing alone. Rate limits,
+ * network errors, and every other Bot API status never qualify.
+ */
+export function isTelegramAuthFailure(err: unknown): boolean {
+  const info = extractTelegramErrorText(err);
+  if (!info) return false;
+  if (info.errorCode === 401) return true;
+  if (info.errorCode !== undefined) return false;
+  return /unauthorized|invalid token/i.test(info.text);
 }
 
 /**

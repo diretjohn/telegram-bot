@@ -821,6 +821,13 @@ export interface PollerDeps {
     orphan: OrphanedJournalEntry,
   ) => OrphanDecision | Promise<OrphanDecision>;
   /**
+   * Called once when `CONSECUTIVE_FAILURE_EXIT_THRESHOLD` is reached after a
+   * full cycle with no successful target scan. The entry point uses this hook
+   * to drain and exit with `EXIT_RPC_PERSISTENT` (3); the poller itself never
+   * calls `process.exit()`.
+   */
+  onPersistentFailure?: (consecutiveFailures: number) => void | Promise<void>;
+  /**
    * Tuning for the rolling activity baseline. Defaults are production values;
    * tests can shrink the window to observe a comparison quickly.
    */
@@ -4266,6 +4273,11 @@ export function createPoller(deps: PollerDeps) {
       inFlight = false;
     }
     if (stopped || paused) return;
+    const threshold = config.consecutiveFailureExitThreshold ?? 0;
+    if (threshold > 0 && status.consecutiveFailures >= threshold) {
+      await deps.onPersistentFailure?.(status.consecutiveFailures);
+      return;
+    }
     if (resumePending) {
       resumePending = false;
       schedule(0);

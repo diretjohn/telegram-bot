@@ -24,7 +24,13 @@ import { formatFeatureFlags } from "./notifications/featureFlags.js";
 import { auditEntry, createAuditLog } from "./audit.js";
 import { InstanceLockError } from "./instanceLock.js";
 import { attachConsole, createLogCapture, Logger, secretsFor } from "./logger.js";
-import { createBot, createNotifier, registerCommands, type SendExtra } from "./bot.js";
+import {
+  createBot,
+  createNotifier,
+  isTelegramAuthFailure,
+  registerCommands,
+  type SendExtra,
+} from "./bot.js";
 import { validateCommandCatalogue } from "./commands/index.js";
 import { startHealthServer } from "./health.js";
 import { createPoller, waitForStartupHealth } from "./poller.js";
@@ -37,7 +43,13 @@ import type { MetricsServer } from "./metrics.js";
 import { boundText } from "./status.js";
 import { redactUrl, registerSecrets } from "./redact.js";
 import { createFollowStore } from "./subscriptions/store.js";
-import { forcedSignalExitCode } from "./exitCodes.js";
+import {
+  EXIT_BAD_TOKEN,
+  EXIT_ERROR,
+  EXIT_OK,
+  EXIT_RPC_PERSISTENT,
+  forcedSignalExitCode,
+} from "./exitCodes.js";
 
 /**
  * Installed before anything else can throw, so a rejection during startup is
@@ -60,7 +72,7 @@ function installProcessHandlers(): void {
       `[fatal] uncaught exception, exiting for restart: ${safeErrorMessage(err)}`,
       { action: "uncaught_exception" },
     );
-    process.exit(1);
+    process.exit(EXIT_ERROR);
   });
 }
 
@@ -87,7 +99,7 @@ async function printStatus(): Promise<void> {
       `[status] no snapshot at ${config.statusFile}; is the bot running? ` +
         `(set STATUS_FILE to point at the running instance's file)`,
     );
-    process.exit(1);
+    process.exit(EXIT_ERROR);
   }
 
   try {
@@ -97,7 +109,7 @@ async function printStatus(): Promise<void> {
     console.log(JSON.stringify(parsed, null, 2));
   } catch (err) {
     console.error(`[status] snapshot is not valid JSON: ${boundText(String(err))}`);
-    process.exit(1);
+    process.exit(EXIT_ERROR);
   }
 }
 
@@ -256,7 +268,7 @@ async function main(): Promise<void> {
     console.error(
       `[fatal] network passphrase verification failed: ${safeErrorMessage(err)}`,
     );
-    process.exit(1);
+    process.exit(EXIT_ERROR);
   }
 
   // The bot needs the poller's status and the poller needs the bot's send path,
@@ -285,6 +297,7 @@ async function main(): Promise<void> {
           await bot.api.sendMessage(config.operatorTelegramUserId!, text);
         }
       : undefined,
+    onPersistentFailure: () => shutdown("rpc-persistent"),
     audit,
     metrics,
   });
@@ -329,7 +342,18 @@ async function main(): Promise<void> {
 
   if (config.telegramWebhookUrl && webhookSecret !== null) {
     const webhookUrl = new URL("/telegram-webhook", config.telegramWebhookUrl).toString();
-    await bot.api.setWebhook(webhookUrl, { secret_token: webhookSecret });
+    try {
+      await bot.api.setWebhook(webhookUrl, { secret_token: webhookSecret });
+    } catch (err: unknown) {
+      Logger.fatal(
+        "boot",
+        `[fatal] telegram setWebhook failed — check BOT_TOKEN: ` +
+          safeErrorMessage(err, [config.botToken]),
+        { action: "telegram_start_failed" },
+      );
+      await poller.stop();
+      process.exit(isTelegramAuthFailure(err) ? EXIT_BAD_TOKEN : EXIT_ERROR);
+    }
     Logger.info("boot", `[boot] telegram ok, listening for webhooks at ${redactUrl(webhookUrl)}`, {
       telegramOk: true,
       mode: "webhook",
@@ -353,11 +377,14 @@ async function main(): Promise<void> {
             safeErrorMessage(err, [config.botToken]),
           { action: "telegram_start_failed" },
         );
-        void poller.stop().finally(() => process.exit(1));
+        void poller.stop().finally(() =>
+          process.exit(isTelegramAuthFailure(err) ? EXIT_BAD_TOKEN : EXIT_ERROR),
+        );
       });
   }
 
   let shuttingDown = false;
+  let lastSignal: "SIGINT" | "SIGTERM" = "SIGTERM";
 
   /**
    * First signal: drain. The poller stops scheduling, drops what it has not
@@ -368,8 +395,10 @@ async function main(): Promise<void> {
    * is still safe for the file itself (write-then-rename), and the cost is a
    * cold-ish resume bounded by the last completed cycle.
    */
-  const shutdown = (signal: "SIGINT" | "SIGTERM") => {
+  const shutdown = (trigger: "SIGINT" | "SIGTERM" | "rpc-persistent") => {
+    const exitCode = trigger === "rpc-persistent" ? EXIT_RPC_PERSISTENT : EXIT_OK;
     if (shuttingDown) {
+      const signal = lastSignal;
       Logger.warn("shutdown", `[shutdown] ${signal} received again during drain; forcing exit`, {
         signal,
         forced: true,
@@ -377,7 +406,21 @@ async function main(): Promise<void> {
       process.exit(forcedSignalExitCode(signal));
     }
     shuttingDown = true;
-    Logger.info("shutdown", `[shutdown] ${signal} received, draining`, { signal });
+    const signal = trigger === "SIGINT" || trigger === "SIGTERM" ? trigger : null;
+    if (signal !== null) {
+      Logger.info("shutdown", `[shutdown] ${signal} received, draining`, { signal });
+    } else {
+      Logger.fatal(
+        "shutdown",
+        `[shutdown] persistent RPC failure reached CONSECUTIVE_FAILURE_EXIT_THRESHOLD=` +
+          `${config.consecutiveFailureExitThreshold}; exiting with code ${exitCode} for a supervisor restart`,
+        {
+          action: "persistent_rpc_failure",
+          consecutiveFailures: poller.status().consecutiveFailures,
+          exitCode,
+        },
+      );
+    }
 
     // Transition readiness to false immediately before stopping polling so
     // supervisors stop routing probes/work while liveness stays 200 during drain.
@@ -385,7 +428,13 @@ async function main(): Promise<void> {
 
     // A clean-stop marker closes the audit window: anything after it belongs to
     // the next run, which is how an operator tells a crash from a restart.
-    poller.audit.record(auditShutdownEntry(signal));
+    poller.audit.record(
+      signal !== null
+        ? auditShutdownEntry(signal)
+        : auditEntry("shutdown", {
+            detail: `persistent RPC failure; exiting with code ${exitCode}`,
+          }),
+    );
 
     // The drain is already bounded by SHUTDOWN_TIMEOUT_MS; this covers the
     // teardown after it (health socket, grammy stop) so a wedged close cannot
@@ -398,7 +447,7 @@ async function main(): Promise<void> {
         `[shutdown] teardown still running after ${teardownBudgetMs}ms; exiting without it`,
         { teardownBudgetMs, action: "teardown_timeout" },
       );
-      process.exit(1);
+      process.exit(EXIT_ERROR);
     }, teardownBudgetMs);
     watchdog.unref();
 
@@ -471,7 +520,7 @@ async function main(): Promise<void> {
       // Flush last so entries recorded while stopping are persisted.
       await poller.flushAuditFile().catch(() => undefined);
       await Logger.flush().catch(() => undefined);
-      process.exit(0);
+      process.exit(trigger === "rpc-persistent" ? EXIT_RPC_PERSISTENT : EXIT_OK);
     })();
   };
 
@@ -482,8 +531,14 @@ async function main(): Promise<void> {
   // graceful shutdown instead.
   poller.detachEarlySignalHandlers();
 
-  process.on("SIGINT", () => shutdown("SIGINT"));
-  process.on("SIGTERM", () => shutdown("SIGTERM"));
+  process.on("SIGINT", () => {
+    lastSignal = "SIGINT";
+    shutdown("SIGINT");
+  });
+  process.on("SIGTERM", () => {
+    lastSignal = "SIGTERM";
+    shutdown("SIGTERM");
+  });
 }
 
 main().catch((err: unknown) => {
@@ -492,10 +547,10 @@ main().catch((err: unknown) => {
       action: "config_error",
       problems: err instanceof ConfigError ? err.problems : undefined,
     });
-    process.exit(1);
+    process.exit(EXIT_ERROR);
   }
   Logger.error("boot", `[boot] startup failed: ${safeErrorMessage(err)}`, {
     action: "startup_failed",
   });
-  process.exit(1);
+  process.exit(isTelegramAuthFailure(err) ? EXIT_BAD_TOKEN : EXIT_ERROR);
 });

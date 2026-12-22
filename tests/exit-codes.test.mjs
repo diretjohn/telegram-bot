@@ -96,20 +96,7 @@ test("unsupported forced-shutdown signals are rejected", () => {
 // stale-entry check below enforces that.
 // ---------------------------------------------------------------------------
 
-const RESERVED_EXIT_CODES = {
-  EXIT_BAD_TOKEN:
-    "Reserved for the Telegram authentication-failure exit (code 2). " +
-    "Startup currently exits with EXIT_ERROR for every fatal error and " +
-    "does not yet distinguish a rejected BOT_TOKEN, so nothing emits " +
-    "this code yet; it is documented now so the number stays stable " +
-    "for supervisors when that detection is wired up.",
-  EXIT_RPC_PERSISTENT:
-    "Reserved for the persistent Stellar RPC failure exit (code 3). " +
-    "The poller does not yet exit after a consecutive-failure " +
-    "threshold, so nothing emits this code yet; it is documented now " +
-    "so the number stays stable for supervisors when that deliberate " +
-    "restart exit is wired up.",
-};
+const RESERVED_EXIT_CODES = {};
 
 /**
  * Remove comments and string/template literals so a constant mentioned in

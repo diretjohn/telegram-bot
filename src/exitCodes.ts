@@ -20,22 +20,22 @@
  * ├──────┼─────────────────────┼────────────────────────────────────────────┤
  * │  2   │ EXIT_BAD_TOKEN      │ Telegram authentication failure: the       │
  * │      │                     │ BOT_TOKEN was rejected by the Telegram     │
- * │      │                     │ API. Restarting will not help; the token   │
- * │      │                     │ must be replaced before restart.           │
+ * │      │                     │ API (HTTP 401). Restarting will not help;  │
+ * │      │                     │ the token must be replaced before restart. │
+ * ├──────┼─────────────────────┼────────────────────────────────────────────┤
+ * │  3   │ EXIT_RPC_PERSISTENT │ Persistent Stellar RPC failure: the        │
+ * │      │                     │ consecutive-failure counter reached        │
+ * │      │                     │ CONSECUTIVE_FAILURE_EXIT_THRESHOLD (when   │
+ * │      │                     │ enabled). The process exits deliberately   │
+ * │      │                     │ so the supervisor can restart it with a    │
+ * │      │                     │ clean slate (fresh RPC connection, reset   │
+ * │      │                     │ backoff). The cursor is safe.              │
  * ├──────┼─────────────────────┼────────────────────────────────────────────┤
  * │  4   │ EXIT_USAGE          │ CLI usage error: bad flags, arguments, or  │
  * │      │                     │ subcommands (including mock-run, mock-rpc, │
  * │      │                     │ cursor-cli, doctor-cli, config-cli, and    │
  * │      │                     │ seedCursor). Restarting will not help; fix │
  * │      │                     │ the invocation.                            │
- * ├──────┼─────────────────────┼────────────────────────────────────────────┤
- * │  3   │ EXIT_RPC_PERSISTENT │ Persistent Stellar RPC failure: the        │
- * │      │                     │ consecutive-failure counter reached        │
- * │      │                     │ CONSECUTIVE_FAILURE_EXIT_THRESHOLD. The    │
- * │      │                     │ process exits deliberately so the          │
- * │      │                     │ supervisor can restart it with a clean     │
- * │      │                     │ slate (fresh RPC connection, reset         │
- * │      │                     │ backoff). The cursor is safe.              │
  * ├──────┼─────────────────────┼────────────────────────────────────────────┤
  * │ 130  │ EXIT_SIGINT_FORCED  │ Second SIGINT during drain: forced exit    │
  * │      │                     │ before graceful teardown completes. Treat │
@@ -57,10 +57,7 @@
  *
  * Every constant above must have a call site — passed to `process.exit()`
  * or returned by a CLI — or an explicit reserved entry with a reason in
- * `tests/exit-codes.test.mjs`, which enforces this. EXIT_BAD_TOKEN (2),
- * EXIT_RPC_PERSISTENT (3), and EXIT_USAGE (4) are currently reserved:
- * documented ahead of their wiring so the numbering stays stable for
- * supervisors, but not yet emitted by any code path. Remove a reserved
+ * `tests/exit-codes.test.mjs`, which enforces this. Remove a reserved
  * entry in the same change that wires its call site.
  */
 

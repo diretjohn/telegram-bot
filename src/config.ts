@@ -460,6 +460,12 @@ export interface BotConfig extends StellarConfig {
    * cursor state and giving up on it. `0` skips the wait entirely.
    */
   shutdownTimeoutMs: number;
+  /**
+   * Consecutive full-cycle RPC failures after which the process exits with
+   * `EXIT_RPC_PERSISTENT` (3) so the supervisor can restart it cleanly.
+   * `0` disables the deliberate exit and keeps the fail-soft poll loop.
+   */
+  consecutiveFailureExitThreshold: number;
   /** Wall-clock budget for a single Telegram send before it is abandoned. */
   telegramSendTimeoutMs: number;
   /** Alias of `telegramSendTimeoutMs` accepted from hand-built configs. */
@@ -588,6 +594,9 @@ const DEFAULTS = {
   // Long enough for an in-flight read to finish and its cursors to land, short
   // enough that a deploy is never held open by a wedged RPC.
   shutdownTimeoutMs: DEFAULT_SHUTDOWN_TIMEOUT_MS,
+  // Off by default so existing deployments keep the fail-soft poll loop;
+  // opt in with CONSECUTIVE_FAILURE_EXIT_THRESHOLD to get exit code 3.
+  consecutiveFailureExitThreshold: 0,
   // Bounded so one wedged Telegram send cannot stall the poll loop; long
   // enough for a normal API round-trip on a slow link.
   telegramSendTimeoutMs: DEFAULT_TELEGRAM_SEND_TIMEOUT_MS,
@@ -1421,6 +1430,11 @@ export function loadConfig(): BotConfig {
       0,
     ),
     shutdownTimeoutMs: c.int("SHUTDOWN_TIMEOUT_MS", DEFAULTS.shutdownTimeoutMs, 0),
+    consecutiveFailureExitThreshold: c.int(
+      "CONSECUTIVE_FAILURE_EXIT_THRESHOLD",
+      DEFAULTS.consecutiveFailureExitThreshold,
+      0,
+    ),
     telegramSendTimeoutMs: c.int(
       "TELEGRAM_SEND_TIMEOUT_MS",
       DEFAULTS.telegramSendTimeoutMs,
@@ -1773,6 +1787,7 @@ export const CONFIG_KEYS: readonly ConfigKeySpec[] = [
   { key: "STARTUP_HEALTH_DEADLINE_MS", secret: false, hasBuiltInDefault: true },
   { key: "STARTUP_HEALTH_RETRY_MS", secret: false, hasBuiltInDefault: true },
   { key: "SHUTDOWN_TIMEOUT_MS", secret: false, hasBuiltInDefault: true },
+  { key: "CONSECUTIVE_FAILURE_EXIT_THRESHOLD", secret: false, hasBuiltInDefault: true },
   { key: "TELEGRAM_SEND_TIMEOUT_MS", secret: false, hasBuiltInDefault: true },
   { key: "TELEGRAM_ROUTE_COOLDOWN_MS", secret: false, hasBuiltInDefault: true },
   { key: "CHANNEL_PREVIEW_MODE", secret: false, hasBuiltInDefault: true },
