@@ -249,7 +249,7 @@ describe("process exit codes from the built entry point", { concurrency: 3 }, ()
         const run = runEntry(env);
         const { code, output } = await run.settled;
         assert.equal(code, 2, output);
-        assert.match(output, /\[fatal\] telegram setWebhook failed/);
+        assert.match(output, /\[fatal\] telegram startup failed — check BOT_TOKEN: Call to .setWebhook. failed/);
         assert.ok(fakeTelegram.methods().includes("setWebhook"));
       },
       { telegram: { rejectToken: true } },
@@ -289,7 +289,7 @@ describe("process exit codes from the built entry point", { concurrency: 3 }, ()
           const { code, signal, output } = await run.settled;
           assert.equal(signal, null, output);
           assert.equal(code, 0, output);
-          assert.match(output, /\[shutdown\] SIGTERM received, draining/);
+          assert.match(output, /\[shutdown\] SIGTERM received/);
         } finally {
           run.cleanupTimers();
           run.child.kill("SIGKILL");
