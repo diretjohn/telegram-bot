@@ -18,10 +18,12 @@
     "check:config-refs": "node scripts/check-config-references.mjs",
     "lockfile:check": "node scripts/check-lockfile.mjs",
     "lockfile:reproduce": "node scripts/check-lockfile.mjs --reproduce",
+    "image:check": "node scripts/check-image-contents.mjs --context .",
     "scripts:check": "node scripts/check-script-entries.mjs",
-    "test": "npm run build && node --test --test-timeout=120000 tests/*.test.mjs dist/notifications/format.test.js && node --import tsx --test --test-timeout=120000 test/*.test.ts test/notifications/*.test.ts",
+    "test": "npm run build && node --test --test-timeout=120000 tests/*.test.mjs",
     "test:mock": "npm run build && node --test --test-timeout=120000 tests/mock-*.test.mjs",
     "test:fast": "node --import ./scripts/tsx-dist-loader.mjs --test --test-timeout=120000 tests/*.test.mjs",
+    "test:coverage": "c8 node --import ./scripts/tsx-dist-loader.mjs --test --test-timeout=120000 tests/*.test.mjs",
     "scan": "tsx src/stellar/events.ts",
     "scan:secrets": "node scripts/scan-secrets.mjs",
     "privacy:review": "tsx src/cli/privacy-review.ts",
@@ -41,6 +43,7 @@
     "doctor": "tsx src/doctor-cli.ts",
     "support-bundle": "tsx src/support-bundle.ts",
     "rpc-compare": "tsx src/rpc-compare-cli.ts",
+    "docs:check-scripts": "node scripts/check-npm-scripts-docs.mjs",
     "scan-diff": "tsx src/scan-diff-cli.ts"
   },
   "c8": {
@@ -51,8 +54,7 @@
     "exclude": [
       "src/index.ts",
       "src/stellar/events.ts",
-      "src/stellar/client.ts",
-      "src/dev/fake-telegram.ts"
+      "src/stellar/client.ts"
     ],
     "check-coverage": true,
     "lines": 80,

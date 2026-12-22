@@ -10,12 +10,24 @@ import { clip, escapeMd } from "./format.js";
 import { formatDeadline } from "./time.js";
 import type { ClosingSoonMarket } from "../stellar/closing-soon.js";
 
+export interface ClosingSoonMessageOptions {
+  /**
+   * Horizon label such as "24h". When set, the heading reads
+   * "Squad markets closing within <label>" instead of "closing soon".
+   */
+  horizonLabel?: string;
+}
+
 export function closingSoonMessage(
   markets: readonly ClosingSoonMarket[],
   nowMs: number,
+  options: ClosingSoonMessageOptions = {},
 ): string {
+  const heading = options.horizonLabel
+    ? `🔔 *Squad markets closing within ${escapeMd(options.horizonLabel)}*`
+    : "🔔 *Squad markets closing soon*";
   if (!markets || markets.length === 0) {
-    return "🔔 *Squad markets closing soon*\n\nNo markets closing in this window\\.";
+    return `${heading}\n\nNo markets closing in this window\\.`;
   }
 
   const lines = markets.map((market) => {
@@ -24,5 +36,5 @@ export function closingSoonMessage(
     return `*\\#${escapeMd(String(market.marketId))}* — ${question} · closes ${deadline}`;
   });
 
-  return ["🔔 *Squad markets closing soon*", "", ...lines].join("\n");
+  return [heading, "", ...lines].join("\n");
 }

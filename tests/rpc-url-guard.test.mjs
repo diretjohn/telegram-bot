@@ -182,6 +182,32 @@ test("createRpcServer accepts valid credential-free rpcUrl", () => {
   assert.equal(typeof server.getEvents, "function");
 });
 
+test("createRpcServer rejects remote plain-http rpcUrl unless allowInsecureRpc is set", () => {
+  const base = {
+    marketContractId: MOCK_MARKET_CONTRACT_ID,
+    squadContractId: MOCK_SQUAD_CONTRACT_ID,
+    marketContractVersion: "v1",
+    squadContractVersion: "v1",
+    rpcUrl: "http://rpc.example.invalid",
+    horizonUrl: "https://horizon.example.invalid",
+    networkPassphrase: MOCK_NETWORK_PASSPHRASE,
+    explorerBaseUrl: "https://explorer.example.invalid",
+  };
+
+  assert.throws(
+    () => createRpcServer(base),
+    (err) => {
+      assert(err instanceof RpcEndpointUrlError);
+      assert.equal(err.problem, "insecure-http");
+      assert(!err.message.includes("rpc.example.invalid"));
+      return true;
+    },
+  );
+
+  const server = createRpcServer({ ...base, allowInsecureRpc: true });
+  assert.ok(server);
+});
+
 // ── Startup config validation (loadStellarConfig & loadConfig) ───────────────
 
 test("loadStellarConfig rejects STELLAR_RPC_URL with embedded credentials and reports only the key", () => {
@@ -242,4 +268,72 @@ test("loadConfig rejects configured URLs with embedded credentials before startu
 test("loadStellarConfig continues to accept valid credential-free RPC URLs", () => {
   const cfg = withEnv(BASE_STELLAR_ENV, () => loadStellarConfig());
   assert.equal(cfg.rpcUrl, "https://rpc.example.invalid");
+});
+
+test("loadStellarConfig rejects plain-http remote RPC URLs by default", () => {
+  assert.throws(
+    () =>
+      withEnv(
+        { ...BASE_STELLAR_ENV, STELLAR_RPC_URL: "http://rpc.example.invalid" },
+        () => loadStellarConfig(),
+      ),
+    (err) => {
+      assert(err instanceof ConfigError);
+      assert.equal(err.problems.length, 1);
+      assert.match(err.problems[0], /^STELLAR_RPC_URL must use https for non-loopback hosts/);
+      assert.match(err.problems[0], /ALLOW_INSECURE_RPC=true/);
+      assert(!err.problems[0].includes("rpc.example.invalid"));
+      return true;
+    },
+  );
+});
+
+test("loadStellarConfig allows loopback plain-http RPC URLs without opt-in", () => {
+  const cfg = withEnv(
+    { ...BASE_STELLAR_ENV, STELLAR_RPC_URL: "http://127.0.0.1:8420" },
+    () => loadStellarConfig(),
+  );
+  assert.equal(cfg.rpcUrl, "http://127.0.0.1:8420");
+  assert.equal(cfg.allowInsecureRpc, false);
+});
+
+test("loadStellarConfig allows private-network plain http only with ALLOW_INSECURE_RPC=true", () => {
+  assert.throws(
+    () =>
+      withEnv(
+        { ...BASE_STELLAR_ENV, STELLAR_RPC_URL: "http://10.0.0.5:8000" },
+        () => loadStellarConfig(),
+      ),
+    (err) => {
+      assert(err instanceof ConfigError);
+      assert.match(err.problems[0], /STELLAR_RPC_URL must use https/);
+      return true;
+    },
+  );
+
+  const cfg = withEnv(
+    {
+      ...BASE_STELLAR_ENV,
+      STELLAR_RPC_URL: "http://10.0.0.5:8000",
+      ALLOW_INSECURE_RPC: "true",
+    },
+    () => loadStellarConfig(),
+  );
+  assert.equal(cfg.rpcUrl, "http://10.0.0.5:8000");
+  assert.equal(cfg.allowInsecureRpc, true);
+});
+
+test("loadStellarConfig rejects a malformed ALLOW_INSECURE_RPC boolean", () => {
+  assert.throws(
+    () =>
+      withEnv(
+        { ...BASE_STELLAR_ENV, ALLOW_INSECURE_RPC: "sometimes" },
+        () => loadStellarConfig(),
+      ),
+    (err) => {
+      assert(err instanceof ConfigError);
+      assert(err.problems.some((p) => p.includes("ALLOW_INSECURE_RPC must be a boolean")));
+      return true;
+    },
+  );
 });

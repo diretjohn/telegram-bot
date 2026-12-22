@@ -95,11 +95,12 @@ export class RpcPassphraseError extends Error {
  * or when `MIMIR_PROFILE=mock` is active.
  */
 export function rpcEgressOptionsForConfig(
-  config: Pick<StellarConfig, "rpcEgressAllowlist" | "allowLoopbackRpc">,
+  config: Pick<StellarConfig, "rpcEgressAllowlist" | "allowLoopbackRpc" | "allowInsecureRpc">,
 ): RpcEgressAllowlistOptions {
   return {
     allowlist: config.rpcEgressAllowlist,
     allowLoopback: config.allowLoopbackRpc ?? process.env.MIMIR_PROFILE === "mock",
+    allowHttp: config.allowInsecureRpc === true,
   };
 }
 
@@ -108,7 +109,7 @@ export function rpcEgressOptionsForConfig(
  * (validating both initial URLs and HTTP redirect destinations).
  */
 export function createRpcEgressFetch(
-  config: Pick<StellarConfig, "rpcEgressAllowlist" | "allowLoopbackRpc">,
+  config: Pick<StellarConfig, "rpcEgressAllowlist" | "allowLoopbackRpc" | "allowInsecureRpc">,
   fetchImpl?: typeof fetch,
 ): typeof fetch {
   return createEgressGuardedFetch({
@@ -141,7 +142,9 @@ export function normalizeRpcEndpoint(rpcUrl: string): string {
  * (retaining a credential-free loopback exception for mock mode).
  */
 export function createRpcServer(config: StellarConfig): rpc.Server {
-  assertRpcEndpointUrl(config.rpcUrl, "STELLAR_RPC_URL");
+  assertRpcEndpointUrl(config.rpcUrl, "STELLAR_RPC_URL", {
+    allowInsecureHttp: config.allowInsecureRpc === true,
+  });
   if (config.rpcEgressAllowlist !== undefined) {
     assertAllowedRpcUrl(config.rpcUrl, rpcEgressOptionsForConfig(config));
   }

@@ -42,6 +42,70 @@ test("sanitizeUserText: removes bidi override and embedding controls (U+202A-U+2
   }
 });
 
+test("sanitizeUserText: strips Arabic Letter Mark (U+061C) while preserving Arabic text", () => {
+  // Arabic Letter Mark between digits/reordering context must be stripped
+  const withAlm = "رقم\u061C١٢٣";
+  assert.equal(sanitizeUserText(withAlm), "رقم١٢٣");
+
+  // Standalone ALM and ALM adjacent to Latin text
+  assert.equal(sanitizeUserText("a\u061Cb"), "ab");
+  assert.equal(sanitizeUserText("\u061Cleading\u061Ctrailing\u061C"), "leadingtrailing");
+
+  // Legitimate Arabic text (no ALM) passes through unchanged
+  const arabicText = "هل ستفوز الأرجنتين بكأس العالم؟";
+  assert.equal(sanitizeUserText(arabicText), arabicText);
+
+  assert.equal(/[\u061C]/.test(sanitizeUserText("x\u061Cy")), false);
+});
+
+test("sanitizeUserText: strips Unicode tag block characters (U+E0000–U+E007F)", () => {
+  // Deprecated language tag U+E0000
+  assert.equal(sanitizeUserText("en\u{E0000}text"), "entext");
+
+  // Tag characters U+E0020–U+E007F, including cancel tag U+E007F
+  const withTags = "a\u{E0041}b\u{E007F}c";
+  assert.equal(sanitizeUserText(withTags), "abc");
+
+  // No tag codepoint survives
+  const sanitized = sanitizeUserText("x\u{E0020}y\u{E007F}z");
+  assert.equal(sanitized, "xyz");
+  assert.equal(/[\u{E0000}-\u{E007F}]/u.test(sanitized), false);
+});
+
+test("sanitizeUserText: preserves ordinary emoji flags; subregion flags lose tag characters", () => {
+  // Ordinary flags use regional indicator symbols (U+1F1E6–U+1F1FF), not tag chars
+  const usFlag = "🇺🇸";
+  assert.equal(sanitizeUserText(usFlag), usFlag);
+  const gbFlag = "🇬🇧";
+  assert.equal(sanitizeUserText(gbFlag), gbFlag);
+
+  // Subregion flag sequences are built from tag characters (U+E0020–U+E007F),
+  // so stripping the tag block leaves the base flag without its tags
+  const england = "🏴󠁧󠁢󠁥󠁮󠁧󠁿";
+  assert.equal(sanitizeUserText(england), "🏴");
+  assert.equal(/[\u{E0000}-\u{E007F}]/u.test(sanitizeUserText(england)), false);
+});
+
+test("sanitizeUserText: counts Arabic Letter Mark and tag characters in stripped total", () => {
+  const logged = [];
+  const origDebug = Logger.debug;
+  Logger.debug = (component, message, fields) => {
+    logged.push({ component, message, fields });
+  };
+
+  try {
+    // 1 ALM + 2 tag characters
+    const payload = "A\u061CB\u{E0041}C\u{E007F}D";
+    const res = sanitizeUserText(payload);
+    assert.equal(res, "ABCD");
+    assert.equal(logged.length, 1);
+    assert.equal(logged[0].fields?.strippedCount, 3);
+    assert.match(logged[0].message, /Stripped 3 disallowed characters/);
+  } finally {
+    Logger.debug = origDebug;
+  }
+});
+
 test("sanitizeUserText: preserves legitimate multilingual RTL text (Arabic, Hebrew)", () => {
   // Arabic: هل ستفوز الأرجنتين بكأس العالم؟
   const arabicText = "هل ستفوز الأرجنتين بكأس العالم؟";

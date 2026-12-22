@@ -271,7 +271,7 @@ If the old token was accidentally committed to Git:
 
 | Issue | Cause | Resolution |
 | --- | --- | --- |
-| `[fatal] telegram long-polling failed — check BOT_TOKEN: 401: Unauthorized` | New token was typed incorrectly, truncated, or contained extra whitespace. | Check `.env` for extra spaces or missing characters. Re-copy the token from BotFather. |
+| `[fatal] telegram long-polling failed — check BOT_TOKEN: 401: Unauthorized` (process exits with code `2`, `EXIT_BAD_TOKEN`) | New token was typed incorrectly, truncated, or contained extra whitespace. | Check `.env` for extra spaces or missing characters. Re-copy the token from BotFather. Fix the token before restarting; a supervisor should alert on exit code `2`. |
 | `InstanceLockError: failed to acquire exclusive lock` | The previous bot process did not terminate or drain before the new instance started. | Allow the previous process to finish draining, or check running processes (`pgrep -f "dist/index.js"`) and stop the stale instance. |
 | Webhook updates not arriving | Webhook was not re-registered with the new token or public DNS/firewall changed. | Query `https://api.telegram.org/bot<NEW_BOT_TOKEN>/getWebhookInfo` to verify the webhook URL and check for reported connection errors. |
 | Bot not responding to `/status` | Authorized chat ID mismatch or allowlist restriction. | Verify `ALLOWED_CHAT_IDS` and `TELEGRAM_CHAT_ID` in `.env` match your Telegram user/group IDs. |

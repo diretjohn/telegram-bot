@@ -194,6 +194,7 @@ export class RecentEventStore {
   private readonly entries = new Map<string, {
     summary: CanonicalEventSummary;
     claim?: DecodedEvent;
+    squad?: DecodedEvent;
   }>();
 
   constructor(maxEntries: number = DEFAULT_MAX_RETAINED_EVENTS) {
@@ -212,12 +213,22 @@ export class RecentEventStore {
     for (const event of events) {
       // Keep only claim events for timeline rendering. Never parse IDs out of display text.
       const claim = event.source === "market" && "claimId" in event.payload ? event : undefined;
-      this.recordSummary(toCanonicalEventSummary(event), claim);
+      // Keep squad market lifecycle events (created / resolved) for /closing.
+      const squad =
+        event.source === "squad" &&
+        (event.payload.name === "market_created" || event.payload.name === "resolved")
+          ? event
+          : undefined;
+      this.recordSummary(toCanonicalEventSummary(event), claim, squad);
     }
   }
 
   /** Record a single pre-built canonical event summary. */
-  recordSummary(summary: CanonicalEventSummary, claim?: DecodedEvent): void {
+  recordSummary(
+    summary: CanonicalEventSummary,
+    claim?: DecodedEvent,
+    squad?: DecodedEvent,
+  ): void {
     if (this.maxEntries === 0) return;
     if (this.entries.has(summary.id)) {
       this.entries.delete(summary.id);
@@ -227,12 +238,20 @@ export class RecentEventStore {
         this.entries.delete(oldest);
       }
     }
-    this.entries.set(summary.id, { summary, claim });
+    this.entries.set(summary.id, { summary, claim, squad });
   }
 
   /** Claim lookups share the summary store's deduplication, eviction and reset. */
   claimEvents(): readonly DecodedEvent[] {
     return [...this.entries.values()].flatMap(({ claim }) => claim ?? []);
+  }
+
+  /**
+   * Retained squad `market_created` / `resolved` events, oldest first. They
+   * share the summary store's window, deduplication, eviction and reset.
+   */
+  squadMarketEvents(): readonly DecodedEvent[] {
+    return [...this.entries.values()].flatMap(({ squad }) => squad ?? []);
   }
 
   /** Return retained summaries ordered newest-first (descending by ledger). */

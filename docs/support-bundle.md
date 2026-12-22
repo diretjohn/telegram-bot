@@ -23,7 +23,9 @@ npm run support-bundle -- --out support-bundle.json
 - **Health** from an optional `--health-url` probe: overall status, uptime,
   counters, per-target ledgers and flags, and a redacted `lastError`.
 - **Status summary** from `STATUS_FILE` when the process is not exposing health.
-- **Doctor checks** (environment, `.env`, contract ids, token shape, chat id).
+- **Doctor checks** (environment, `.env`, contract ids, token shape, chat id) and
+  the doctor's metadata-only quarantine summary — count, newest timestamp and
+  total size of `.corrupt.*` and `quarantine-*.jsonl` state files.
 - **Bounded error summaries** from health, status, doctor failures and
   unreadable state files. Every string is redacted and capped at 300 characters.
 

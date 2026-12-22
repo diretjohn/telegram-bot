@@ -55,9 +55,14 @@ export function toActivityEvent(
   const at = typeof record.at === "number" && Number.isFinite(record.at) ? record.at : 0;
   const stake = toBigInt(record.stake);
   const amount = toBigInt(record.amount);
+  const claimId =
+    typeof record.claimId === "number" || typeof record.claimId === "string"
+      ? record.claimId
+      : undefined;
   return {
     type,
     at,
+    ...(claimId !== undefined ? { claimId } : {}),
     ...(stake !== undefined ? { stake } : {}),
     ...(amount !== undefined ? { amount } : {}),
   };

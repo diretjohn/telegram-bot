@@ -95,7 +95,21 @@ Build the production multi-stage container image locally using the repository `D
 docker build -t mimir-telegram-bot:vX.Y.Z -t mimir-telegram-bot:latest .
 ```
 
-Verify that the image builds without errors and dependencies install cleanly via `npm ci --omit=dev`.
+Verify that the image builds without errors and dependencies install cleanly via `npm ci --omit=dev`. The build context excludes `data/`, `.env` and `.env.*` (except `.env.example`), logs, coverage output, and editor/OS files, so local state is not sent to the Docker daemon. Confirm the runner image still has `/app/dist` and the package files required by `npm start`; `/app/data` is created by the `Dockerfile` for the state volume.
+
+Then confirm the image carries no dotenv or runtime state files (CI runs the same
+check on every push and pull request, without registry credentials or pushes):
+
+```bash
+docker run --rm --entrypoint sh mimir-telegram-bot:vX.Y.Z \
+  -c 'find /app -maxdepth 4 \( -name ".*" -o -name "*.json" -o -name "*.jsonl" -o -name "*.db" -o -name "*.sqlite*" -o -name "*.bak" \) -print' \
+  > image-contents.txt
+node scripts/check-image-contents.mjs --list image-contents.txt --context .
+```
+
+The command exits non-zero if a `.env` variant or a state file (cursor,
+dead-letter, journal, database) is present. `.env.example` is the only
+dotenv-shaped file allowed in the image.
 
 ---
 

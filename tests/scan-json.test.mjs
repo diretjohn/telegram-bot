@@ -9,6 +9,7 @@ import {
   hasFlag,
   scanJsonReplacer,
 } from "../dist/stellar/events.js";
+import { scanJsonReplacer as decodeScanJsonReplacer } from "../dist/stellar/decode.js";
 
 function sampleEvent(overrides = {}) {
   return {
@@ -46,6 +47,10 @@ function sampleScan(overrides = {}) {
 
 test("scanJsonReplacer turns bigint into a decimal string", () => {
   assert.equal(JSON.stringify({ stake: 20_000_000n }, scanJsonReplacer), '{"stake":"20000000"}');
+});
+
+test("decode and events export the same scanJsonReplacer", () => {
+  assert.strictEqual(decodeScanJsonReplacer, scanJsonReplacer);
 });
 
 test("eventHistogram counts known and unknown names", () => {

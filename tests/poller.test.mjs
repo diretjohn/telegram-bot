@@ -556,6 +556,55 @@ test("poller: consecutiveFailures increments when ALL targets fail", async () =>
   );
 });
 
+test("poller: requests persistent-RPC shutdown at the configured failed-cycle threshold", async () => {
+  const tip = 5000;
+  const cursorFile = dataDir.file("persistent-rpc-exit.json");
+  let healthCalls = 0;
+  let failuresAtExit;
+  let cyclesAtExit;
+  let persisted;
+  let shutdownResult;
+  let poller;
+
+  const server = {
+    async getHealth() {
+      healthCalls += 1;
+      if (healthCalls === 1) {
+        return { status: "healthy", oldestLedger: 4000, latestLedger: tip };
+      }
+      throw new Error("RPC unavailable");
+    },
+    async getEvents() {
+      return successPage(null, [], tip);
+    },
+  };
+
+  poller = createPoller({
+    config: baseConfig({
+      cursorFile,
+      pollIntervalMs: 5,
+      consecutiveFailureExitThreshold: 2,
+    }),
+    server,
+    send: async () => {},
+    targetBackoffOptions: { initialBackoffMs: 0, maxBackoffMs: 0 },
+    onPersistentRpcFailure: async (consecutiveFailures) => {
+      failuresAtExit = consecutiveFailures;
+      cyclesAtExit = poller.status().cycles;
+      persisted = JSON.parse(await readFile(cursorFile, "utf8"));
+      shutdownResult = await poller.shutdown();
+    },
+  });
+
+  await poller.start();
+  await waitFor(() => shutdownResult !== undefined);
+
+  assert.equal(failuresAtExit, 2, "exit should wait for the configured boundary");
+  assert.equal(cyclesAtExit, 3, "one successful cycle precedes two failed cycles");
+  assert.equal(persisted.targets.market.cursor, makeCursor(tip));
+  assert.equal(shutdownResult.flushed, true);
+});
+
 test("poller: consecutiveFailures resets when any target succeeds", async () => {
   const tip = 5000;
   const tipCursor = makeCursor(tip);

@@ -16,6 +16,7 @@ const PUBLIC_LINES = [
   "/events — Recent observed contract events",
   "/activity — Activity summary for retained events",
   "/claim — Recent events for a claim",
+  "/closing — Squad markets closing soon",
   "/contracts — Contract ids and explorer links",
   "/filters — Active notification filters and routing",
   "/health — Health assessment and operational readiness",
@@ -27,12 +28,13 @@ const PUBLIC_LINES = [
   "/follows — List active follow subscriptions for this chat",
 ];
 const ALL_LINES = [
-  ...PUBLIC_LINES.slice(0, 8),
+  ...PUBLIC_LINES.slice(0, 9),
+  "/fees — Operator only: summarize fee events from retained window",
   "/audit — Operator only: audit report \\(redacted, bounded\\)",
-  ...PUBLIC_LINES.slice(8, 14),
+  ...PUBLIC_LINES.slice(9, 15),
   "/pause — Operator only: pause new scans",
   "/resume — Operator only: resume polling now",
-  ...PUBLIC_LINES.slice(14),
+  ...PUBLIC_LINES.slice(15),
 ];
 
 function fixture(operatorTelegramUserId) {
@@ -89,7 +91,7 @@ test("a new registration reflects operator configuration after restart", async (
   assert.equal(first.menus[0].some(({ command }) => command === "audit"), false);
   assert.equal(first.menus[1].some(({ command }) => command === "audit"), true);
   assert.equal(restarted.menus.length, 1);
-  assert.equal(restarted.menus[0].some(({ command }) => ["audit", "pause", "resume"].includes(command)), false);
+  assert.equal(restarted.menus[0].some(({ command }) => ["audit", "fees", "pause", "resume"].includes(command)), false);
 });
 
 test("Telegram help failures propagate once without accessing poller state", async () => {

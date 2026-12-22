@@ -336,7 +336,7 @@ When authoring or modifying decoders, distinguish between mandatory test updates
 
 * **Targeted Decoder Tests (~1 second):** During development and review, run the targeted test suites:
   ```bash
-  node --test tests/version-decoders.test.mjs tests/schema-validation.test.mjs tests/decode-fixtures.test.mjs
+  node --test tests/version-decoders.test.mjs tests/schema-validation.test.mjs tests/decode-fixtures.test.mjs tests/golden-corpus-decoder-parity.test.mjs
   node scripts/scan-secrets.mjs
   ```
 * **Full Repository Suite (`npm test`):** Executes all 40+ test suites across the repository, including 300 random property testing sequences, circuit-breaker simulations, and poller backoff timers. Run this before opening a pull request to ensure zero global regressions.
@@ -363,6 +363,15 @@ Decoder output drift is tracked with a versioned SHA-256 semantic fingerprint in
 * **Canonical hashing (`DECODER_FINGERPRINT_VERSION = "v1"`):** `fingerprintDecodedEvent`, `fingerprintGenericEvent`, and `fingerprintDecoderOutput` hash only canonical metadata and payload fields with sorted keys and explicit type tags (`$bigint`, `$bytes`, `$nonFinite`). Presentation-only text—such as `GenericDecodedEvent.summary`, `topicSummary`, `valueSummary`, `payload.summary`, and `UnknownPayload.reason`—is excluded so formatting or diagnostic prose tweaks do not cause false-positive drift.
 * **Reviewed fixture baseline:** [`tests/fixtures/decoder-fingerprints.v1.json`](../tests/fixtures/decoder-fingerprints.v1.json) stores the reviewed semantic fingerprints for typed (`market`, `squad`, `admin`, `unknown`) and generic decoder fixtures.
 * **Breaking-change reporting:** `compareFixtureFingerprints` and `formatDriftReport` classify removed fields, value changes, type changes, version mismatches, and missing fixtures as **breaking** (`hasBreakingChanges: true`), while additive optional fields are reported as **non-breaking**. Run `node --test tests/decoder-fingerprint.test.mjs` to verify decoder output stability against the reviewed fixtures.
+
+### 7.5 Differential Parity With the Generic Decoder
+
+Every fixture of the golden corpus is replayed through **both** decode paths by [`tests/golden-corpus-decoder-parity.test.mjs`](../tests/golden-corpus-decoder-parity.test.mjs) (see also [`tests/golden-corpus.test.mjs`](../tests/golden-corpus.test.mjs) for the rendering golden tests over the same fixtures):
+
+* **Typed replay:** each corpus payload is rebuilt as the raw Soroban wire shape it documents (`topic[0]` name symbol, `topic[1..]` indexed fields, `value` ScVal map) and decoded with [`decodeEvent`](../src/stellar/decode.ts). The typed result must reproduce the fixture's payload, envelope meta and committed `md` / `plain` rendering byte for byte (address labels are masked, because the corpus stores display-safe addresses rather than strkey-valid ones).
+* **Generic replay:** the same raw event is decoded with [`decodeGenericEvent`](../src/stellar/generic-decode.ts). The generic result must agree with the typed result on every shared envelope field, the event name, identifiers (`u64:` topic tokens), addresses (`address:` tokens), amounts (`i128:` tokens) and tagged `u32:` / `u64:` scalars.
+* **Intentional differences:** every divergence between the two decoders that is by design is listed in the suite's single reviewed `INTENTIONAL_DIFFERENCES` allowlist — payload representation, the typed-only `meta.version`, typed-only schema validation, admin/unknown naming, and the generic renderer's string and byte clipping bounds. Each entry cites the corpus fixture (or synthetic boundary case) that exercises it, and a hygiene test fails when an entry goes unexercised or an unlisted difference appears.
+* **When to update the allowlist:** adding a new intentional divergence (for example a new generic rendering bound) requires a new allowlist entry with a reviewer-approved reason plus the fixture or synthetic case that exhibits it, updated in the same change. Anything not listed must remain shared-field parity.
 
 ---
 
@@ -413,6 +422,7 @@ Contributors submitting decoder changes should copy and complete this checklist 
 - [ ] **XDR Caps & Never-Throw:** The decoder never throws; invalid inputs produce `{ name: "unknown", ... }`.
 - [ ] **Topic Schema:** If a new event was added, registered topic count and arg kinds in `MARKET_TOPIC_SCHEMAS` or `SQUAD_TOPIC_SCHEMAS`.
 - [ ] **Unit Tests:** Added positive, backward-compatibility, and malformed-input tests in `tests/version-decoders.test.mjs`.
+- [ ] **Differential Parity:** Ran `node --test tests/golden-corpus-decoder-parity.test.mjs`; any new intentional typed-vs-generic divergence is listed in `INTENTIONAL_DIFFERENCES` with its exercising fixture.
 - [ ] **Targeted Verification:** Ran targeted tests (`node --test tests/version-decoders.test.mjs tests/schema-validation.test.mjs tests/decode-fixtures.test.mjs`) and all pass.
 - [ ] **Full Suite:** Ran `npm test` to ensure no repository-wide regressions.
 

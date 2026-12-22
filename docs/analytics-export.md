@@ -30,6 +30,15 @@ records, so a replayed event contributes only once. If an event has no usable
 key, it is retained and counted on every occurrence; its identity is unknown,
 so the reducer does not guess whether it is a duplicate.
 
+## Activity summary
+
+`buildActivitySummary(events, window)` in `src/notifications/activity-summary.ts`
+summarises windowed claim and squad activity. Only `claim_created`
+(`CLAIM_STAKE_LIFECYCLE_EVENT`) contributes to `totalStake` (and at most once
+per `claimId` when `claimId` is provided); `claim_challenged` and
+`claim_resolved` increment their event counters without re-adding stake.
+`squad_deposit` events accumulate `amount` into `totalDepositVolume` unchanged.
+
 ## Contract
 
 The schema is [`docs/schemas/analytics-summary.schema.json`](schemas/analytics-summary.schema.json).

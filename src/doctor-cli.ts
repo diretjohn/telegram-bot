@@ -8,7 +8,7 @@
 
 import { execSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { mkdir, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readdir, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse as parseDotenv } from "dotenv";
@@ -37,6 +37,12 @@ export interface CheckResult {
 export interface DoctorReport {
   ok: boolean;
   checks: CheckResult[];
+  /**
+   * Metadata-only summary of quarantined state files (`.corrupt.*` copies and
+   * `quarantine-*.jsonl` records) found in the state directories. Null when no
+   * state directory could be scanned. File contents are never read.
+   */
+  quarantine?: QuarantineArtifactsSummary | null;
 }
 
 export interface RedactionProbe {
@@ -70,6 +76,182 @@ export interface DoctorOptions {
   sourceFiles?: string[];
   logFormats?: readonly LogFormat[];
   redactionProbes?: readonly RedactionProbe[];
+  /**
+   * Override the directories scanned for quarantined state files. When omitted
+   * the directories of the configured state files (cursor, digest checkpoint,
+   * message index, follow store) are scanned. Injected by tests.
+   */
+  quarantineDirs?: string[];
+}
+
+// ── Quarantined state-file summary ───────────────────────────────────────────
+//
+// Corrupt state files (cursor, message index, digest checkpoint, follow store)
+// are never deleted at startup: they are renamed beside the live path as
+// `<stateFile>.corrupt.<stamp>`, and undecodable raw events are preserved as
+// `quarantine-<stamp>-<index>.jsonl` records. Operators need to notice those
+// forensic artifacts without opening them, so the doctor reports only file
+// metadata: count, newest timestamp, and total size. Contents are never read.
+
+/** Quarantine copy of a corrupt state file: `<stateFile>.corrupt.<stamp>[.N]`. */
+const CORRUPT_COPY_NAME_RE = /\.corrupt\.(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z|\d{1,15})(?:\.\d+)?$/;
+/** Preserved undecodable-event record: `quarantine-<stamp>-<index>.jsonl`. */
+const EVENT_QUARANTINE_NAME_RE = /^quarantine-(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z)-\d{6}\.jsonl$/;
+
+export type QuarantineArtifactKind = "corrupt-copy" | "event-quarantine";
+
+export interface QuarantineArtifactNameInfo {
+  kind: QuarantineArtifactKind;
+  /** Epoch milliseconds parsed from the filename stamp, or null when absent. */
+  stampMs: number | null;
+}
+
+/**
+ * Parse a quarantine stamp back to epoch milliseconds.
+ *
+ * Two shapes are accepted: the dashed ISO stamp used by `.corrupt.` quarantine
+ * copies (`2026-11-19T00-00-00-000Z`, the form shared with
+ * `cursorQuarantinePath` in the poller) and the bare epoch-milliseconds stamp
+ * used by the digest-checkpoint and follow-store writers. Returns null when the
+ * stamp cannot be understood, so callers can fall back to file mtime. Kept
+ * local so the offline doctor never pulls the poller's import graph in.
+ */
+function parseQuarantineStampMs(stamp: string): number | null {
+  if (/^\d{1,15}$/.test(stamp)) {
+    const epochMs = Number(stamp);
+    return Number.isFinite(epochMs) ? epochMs : null;
+  }
+  const isoMatch = /^(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z$/.exec(stamp);
+  const [isoDay, isoHour, isoMinute, isoSecond, isoMilli] = isoMatch
+    ? isoMatch.slice(1)
+    : [];
+  if (isoDay && isoHour && isoMinute && isoSecond && isoMilli) {
+    const iso = `${isoDay}T${isoHour}:${isoMinute}:${isoSecond}.${isoMilli}Z`;
+    const parsed = Date.parse(iso);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+/**
+ * Classify a state-directory file name as a quarantine artifact.
+ *
+ * Returns null for live state files, temp files, backups, and anything else
+ * the runtime still owns, so the doctor never counts a healthy file as
+ * quarantined.
+ */
+export function classifyQuarantineArtifactName(name: string): QuarantineArtifactNameInfo | null {
+  const corruptMatch = CORRUPT_COPY_NAME_RE.exec(name);
+  const corruptStamp = corruptMatch ? corruptMatch[1] : undefined;
+  if (corruptStamp !== undefined) {
+    return { kind: "corrupt-copy", stampMs: parseQuarantineStampMs(corruptStamp) };
+  }
+  const eventMatch = EVENT_QUARANTINE_NAME_RE.exec(name);
+  const eventStamp = eventMatch ? eventMatch[1] : undefined;
+  if (eventStamp !== undefined) {
+    return { kind: "event-quarantine", stampMs: parseQuarantineStampMs(eventStamp) };
+  }
+  return null;
+}
+
+/** One quarantined file, described by metadata only. */
+export interface QuarantineArtifactEntry {
+  name: string;
+  sizeBytes: number;
+  /** Epoch milliseconds parsed from the filename stamp, or null. */
+  stampMs: number | null;
+  /** File mtime in epoch milliseconds, used when no stamp can be parsed. */
+  mtimeMs: number;
+}
+
+export interface QuarantineArtifactsSummary {
+  count: number;
+  totalBytes: number;
+  /** Newest artifact timestamp as ISO string, or null when none were found. */
+  newestTimestamp: string | null;
+}
+
+/**
+ * Aggregate quarantined-file metadata into a reportable summary.
+ *
+ * Ordering prefers the filename stamp and falls back to mtime, so a copied or
+ * restored artifact still sorts by when it was quarantined when possible.
+ */
+export function summarizeQuarantineArtifacts(
+  entries: readonly QuarantineArtifactEntry[],
+): QuarantineArtifactsSummary {
+  let totalBytes = 0;
+  let newestMs: number | null = null;
+  for (const entry of entries) {
+    totalBytes += entry.sizeBytes;
+    const at = entry.stampMs ?? entry.mtimeMs;
+    if (newestMs === null || at > newestMs) {
+      newestMs = at;
+    }
+  }
+  return {
+    count: entries.length,
+    totalBytes,
+    newestTimestamp: newestMs === null ? null : new Date(newestMs).toISOString(),
+  };
+}
+
+interface QuarantineScanResult {
+  summary: QuarantineArtifactsSummary;
+  /** Directories that were scanned (existing ones only). */
+  scannedDirs: string[];
+  /** Bounded human-readable reason a directory could not be scanned. */
+  error?: string;
+}
+
+/**
+ * Collect quarantine-artifact metadata for the given directories.
+ *
+ * Reads directory listings and file stats only; artifact contents are never
+ * opened. Missing directories are skipped (a fresh checkout has no state
+ * directory yet), while unreadable ones surface as a bounded warning reason.
+ */
+async function scanQuarantineArtifacts(dirs: readonly string[]): Promise<QuarantineScanResult> {
+  const uniqueDirs = [...new Set(dirs.map((d) => path.resolve(d)))];
+  const entries: QuarantineArtifactEntry[] = [];
+  const scannedDirs: string[] = [];
+  let error: string | undefined;
+
+  for (const dir of uniqueDirs) {
+    let dirents: Array<{ isFile: () => boolean; name: string }>;
+    try {
+      dirents = (await readdir(dir, { withFileTypes: true })) as unknown as Array<{
+        isFile: () => boolean;
+        name: string;
+      }>;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | undefined)?.code;
+      if (code === "ENOENT") continue;
+      error = err instanceof Error ? err.message.split("\n")[0] : String(err);
+      continue;
+    }
+    scannedDirs.push(dir);
+    for (const dirent of dirents) {
+      if (!dirent.isFile()) continue;
+      const name = typeof dirent.name === "string" ? dirent.name : String(dirent.name ?? "");
+      if (name.length === 0) continue;
+      const info = classifyQuarantineArtifactName(name);
+      if (!info) continue;
+      try {
+        const fileStat = await stat(path.join(dir, name));
+        entries.push({
+          name,
+          sizeBytes: fileStat.size,
+          stampMs: info.stampMs,
+          mtimeMs: fileStat.mtimeMs,
+        });
+      } catch {
+        // Unstatable artifact: skipped rather than failing the whole scan.
+      }
+    }
+  }
+
+  return { summary: summarizeQuarantineArtifacts(entries), scannedDirs, error };
 }
 
 export function defaultRedactionProbes(): RedactionProbe[] {
@@ -535,8 +717,52 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
     }
   }
 
+  // 8. Quarantined state-file summary (metadata only; contents never read)
+  let quarantineSummary: QuarantineArtifactsSummary | null = null;
+  {
+    const stateFileSettings = [
+      effectiveEnv.CURSOR_FILE ?? "./data/cursor.json",
+      effectiveEnv.DIGEST_CHECKPOINT_FILE ?? "./data/digest-checkpoint.json",
+      effectiveEnv.MESSAGE_INDEX_FILE ?? "./data/message-index.json",
+      ...(effectiveEnv.FOLLOW_FILE ? [effectiveEnv.FOLLOW_FILE] : []),
+    ];
+    const quarantineDirs = options.quarantineDirs ?? stateFileSettings.map((setting) =>
+      path.dirname(path.resolve(cwd, setting)),
+    );
+    const scan = await scanQuarantineArtifacts(quarantineDirs);
+    // Report a structured summary whenever the scan produced an answer; keep
+    // it null only when nothing could be scanned at all.
+    quarantineSummary = scan.scannedDirs.length > 0 || scan.error === undefined ? scan.summary : null;
+    const dirCount = scan.scannedDirs.length;
+    const label = dirCount > 1 ? `${dirCount} state directories` : relCursorDir;
+
+    if (scan.error !== undefined) {
+      checks.push({
+        name: "quarantined-state-files",
+        status: "WARN",
+        message: `Quarantined state-file scan skipped: could not read ${label}: ${scan.error}`,
+      });
+    } else if (scan.summary.count === 0) {
+      checks.push({
+        name: "quarantined-state-files",
+        status: "OK",
+        message: `No quarantined state files (.corrupt.* copies or quarantine-*.jsonl records) in ${label}`,
+      });
+    } else {
+      checks.push({
+        name: "quarantined-state-files",
+        status: "WARN",
+        message:
+          `Quarantined state files present in ${label}: ${scan.summary.count} file(s), ` +
+          `newest ${scan.summary.newestTimestamp ?? "unknown"}, ` +
+          `${scan.summary.totalBytes} bytes total ` +
+          "(metadata only; contents are never read — delete after triage)",
+      });
+    }
+  }
+
   const ok = !checks.some((c) => c.status === "FAIL");
-  return { ok, checks };
+  return { ok, checks, quarantine: quarantineSummary };
 }
 
 export function formatCheckLine(check: CheckResult): string {

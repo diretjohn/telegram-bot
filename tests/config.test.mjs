@@ -46,6 +46,7 @@ function validBotEnv(overrides = {}) {
     SQUAD_CONTRACT_ID: VALID_CONTRACT_B,
     // Clear any values from the test environment that could interfere.
     POLL_INTERVAL_MS: undefined,
+    CONSECUTIVE_FAILURE_EXIT_THRESHOLD: undefined,
     START_LOOKBACK_LEDGERS: undefined,
     CURSOR_FILE: undefined,
     MAX_NOTIFICATIONS_PER_CYCLE: undefined,
@@ -198,6 +199,32 @@ test("loadConfig: POLL_INTERVAL_MS=5000 is accepted", () => {
   withEnv(validBotEnv({ POLL_INTERVAL_MS: "5000" }), () => {
     const config = loadConfig();
     assert.equal(config.pollIntervalMs, 5000);
+  });
+});
+
+// ── CONSECUTIVE_FAILURE_EXIT_THRESHOLD ────────────────────────────────────────
+
+test("loadConfig: consecutive RPC failure exit threshold defaults to 5", () => {
+  withEnv(validBotEnv(), () => {
+    assert.equal(loadConfig().consecutiveFailureExitThreshold, 5);
+  });
+});
+
+test("loadConfig: consecutive RPC failure exit threshold accepts a positive integer", () => {
+  withEnv(validBotEnv({ CONSECUTIVE_FAILURE_EXIT_THRESHOLD: "2" }), () => {
+    assert.equal(loadConfig().consecutiveFailureExitThreshold, 2);
+  });
+});
+
+test("loadConfig: consecutive RPC failure exit threshold rejects zero", () => {
+  withEnv(validBotEnv({ CONSECUTIVE_FAILURE_EXIT_THRESHOLD: "0" }), () => {
+    assert.throws(() => loadConfig(), (err) => {
+      assert.ok(err instanceof ConfigError);
+      assert.ok(
+        err.problems.some((p) => p.includes("CONSECUTIVE_FAILURE_EXIT_THRESHOLD")),
+      );
+      return true;
+    });
   });
 });
 

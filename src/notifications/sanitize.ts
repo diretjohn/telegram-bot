@@ -2,9 +2,18 @@
  * Text sanitization for user-generated strings in notifications.
  *
  * Removes bidirectional (bidi) override/embedding/isolate controls and bidi
- * marks, zero-width joiners outside emoji sequences, and C0/C1 control
- * characters (except newline) to prevent visual spoofing and formatting
- * distortion in Telegram messages.
+ * marks, the Arabic Letter Mark (U+061C) and the Unicode tag block
+ * (U+E0000–U+E007F), zero-width joiners outside emoji sequences, and C0/C1
+ * control characters (except newline) to prevent visual spoofing and
+ * formatting distortion in Telegram messages.
+ *
+ * Flag note: ordinary emoji flags (regional indicator pairs such as 🇺🇸,
+ * U+1F1E6–U+1F1FF) are preserved because they are not tag characters.
+ * Subregion flag tag sequences (e.g. England 🏴󠁧󠁢󠁥󠁮󠁧󠁿) are built from tag
+ * characters U+E0020–U+E007F, so stripping the whole tag block removes those
+ * characters and the sequence no longer renders as a flag (a lone 🏴 remains).
+ * That is intentional: tag characters are invisible formatting codepoints with
+ * no legitimate role in untrusted notification text.
  */
 
 import { Logger } from "../logger.js";
@@ -24,6 +33,15 @@ import { Logger } from "../logger.js";
  * - U+2069: POP DIRECTIONAL ISOLATE (PDI)
  */
 const BIDI_CONTROLS = /[\u200E\u200F\u202A-\u202E\u2066-\u2069]/gu;
+
+/**
+ * Arabic Letter Mark (ALM, U+061C) plus the Unicode tag block (U+E0000–U+E007F):
+ * ALM is an invisible directional mark that can reorder surrounding text when
+ * rendered; the tag block holds the deprecated language tag U+E0000 and tag
+ * characters U+E0020–U+E007F used by tag sequences such as subregion flags.
+ * Legitimate Arabic letters are not ALM and pass through unchanged.
+ */
+const ARABIC_LETTER_MARK_AND_TAGS = /[\u061C\u{E0000}-\u{E007F}]/gu;
 
 /**
  * C0 controls (\u0000-\u001F, \u007F) and C1 controls (\u0080-\u009F), except newline (\n, \u000A).
@@ -91,10 +109,14 @@ function sanitizeZwj(text: string): { result: string; removed: number } {
  * Removes:
  * - Bidirectional override/embedding/isolate controls and bidi marks:
  *   U+200E, U+200F, U+202A–U+202E, U+2066–U+2069
+ * - Arabic Letter Mark (U+061C) and the Unicode tag block (U+E0000–U+E007F,
+ *   including tag characters used by subregion flag sequences)
  * - Zero-width joiners (U+200D) that do not belong to emoji sequences
  * - C0 and C1 control characters except newline (\n)
  *
  * Legitimate RTL text (Arabic, Hebrew) and valid emoji sequences are preserved.
+ * Ordinary emoji flags (regional indicators such as 🇺🇸) are preserved; subregion
+ * flag tag sequences lose their tag characters and no longer render as a flag.
  *
  * Counts stripped characters and emits a debug log when characters are removed.
  *
@@ -114,8 +136,14 @@ export function sanitizeUserText(text: string): string {
     return "";
   });
 
+  // 1b. Remove Arabic Letter Mark (U+061C) and Unicode tag block characters (U+E0000–U+E007F)
+  const withoutMarksAndTags = withoutBidi.replace(ARABIC_LETTER_MARK_AND_TAGS, () => {
+    strippedCount++;
+    return "";
+  });
+
   // 2. Remove C0/C1 control characters except \n
-  const withoutControls = withoutBidi.replace(CONTROLS_EXCEPT_NEWLINE, () => {
+  const withoutControls = withoutMarksAndTags.replace(CONTROLS_EXCEPT_NEWLINE, () => {
     strippedCount++;
     return "";
   });

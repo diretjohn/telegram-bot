@@ -76,6 +76,24 @@ export const COMMAND_DETAILS: Record<string, CommandDetail> = {
     description: "Show the timeline of a claim from recent events retained in memory.",
     examples: ["/claim 42"],
   },
+  closing: {
+    usage: "/closing [horizon]",
+    arguments:
+      "[horizon] (optional, default: 24h) — a positive whole number of minutes, hours or days such as 90m, 6h or 2d (a bare number means hours), from 1m up to 7d",
+    whoCanRun: "Anyone in allowed chats",
+    operatorOnly: false,
+    description:
+      "List open squad markets whose deadline falls within the horizon, soonest first, from recent events retained in memory.",
+    examples: ["/closing", "/closing 6h", "/closing 90m", "/closing 3d"],
+  },
+  fees: {
+    usage: "/fees",
+    arguments: "None — operator only: summarizes fee events from the retained event window",
+    whoCanRun: "Operator only",
+    operatorOnly: true,
+    description: "Summarize fee events from the retained event window, showing total fees, breakdown by contract and recipient, and the covered ledger range.",
+    examples: ["/fees"],
+  },
   audit: {
     usage: "/audit",
     arguments: "None",

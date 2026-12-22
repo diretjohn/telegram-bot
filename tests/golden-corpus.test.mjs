@@ -17,6 +17,11 @@
  * To regenerate after an intentional formatting change:
  *   node scripts/gen-golden-corpus.mjs --update
  *   npm test
+ *
+ * Decoder differential parity over the same fixtures lives in
+ * tests/golden-corpus-decoder-parity.test.mjs: it replays every corpus event
+ * through both the typed and the generic decoder and allowlists the
+ * intentional divergences.
  */
 
 import assert from "node:assert/strict";

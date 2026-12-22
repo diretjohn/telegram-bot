@@ -34,7 +34,7 @@ test("every command in COMMANDS has a detail entry in COMMAND_DETAILS", () => {
 
 test("operator-only commands explicitly say so in whoCanRun and rendered message", () => {
   const operatorCommands = COMMANDS.filter((cmd) => cmd.operatorOnly).map((cmd) => cmd.command);
-  assert.deepEqual(operatorCommands.sort(), ["audit", "pause", "resume"].sort());
+  assert.deepEqual(operatorCommands.sort(), ["audit", "fees", "pause", "resume"].sort());
 
   for (const cmd of operatorCommands) {
     const detail = COMMAND_DETAILS[cmd];

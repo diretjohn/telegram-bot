@@ -1,6 +1,8 @@
 import type { MarketPayload, SquadFeesClaimedPayload } from "../stellar/decode.js";
 import { formatUsdc, shortAddress } from "../stellar/decode.js";
 import { escapeMd } from "./format.js";
+import type { FeeSummaryTemplates } from "../i18n.js";
+import { FEE_SUMMARY } from "../i18n.js";
 
 export interface FeeEvent {
   contractId?: string;
@@ -107,21 +109,21 @@ export function summarizeFees(events: FeeEventInput[]): FeeSummary {
   return { total, byContract, byRecipient, count };
 }
 
-export function feeSummaryMessage(summary: FeeSummary): string {
+export function feeSummaryMessage(summary: FeeSummary, t: FeeSummaryTemplates = FEE_SUMMARY): string {
   const lines: string[] = [];
-  lines.push("*Fee summary*");
+  lines.push(`*${escapeMd(t.heading)}*`);
 
   if (summary.count === 0 || summary.total === 0n) {
-    lines.push("No fees in window\\.");
+    lines.push(escapeMd(t.noFees));
     return lines.join("\n");
   }
 
-  lines.push(`*Total:* ${escapeMd(formatUsdc(summary.total))}`);
-  lines.push(`*Events:* ${escapeMd(String(summary.count))}`);
+  lines.push(`*${escapeMd(t.totalLabel)}:* ${escapeMd(formatUsdc(summary.total))}`);
+  lines.push(`*${escapeMd(t.eventsLabel)}:* ${escapeMd(String(summary.count))}`);
 
   if (summary.byContract.length > 0) {
     lines.push("");
-    lines.push("*By contract:*");
+    lines.push(`*${escapeMd(t.byContractHeading)}:*`);
     for (const entry of summary.byContract) {
       lines.push(
         `\\- ${escapeMd(shortAddress(entry.contractId))}: ${escapeMd(formatUsdc(entry.total))}`,
@@ -131,7 +133,7 @@ export function feeSummaryMessage(summary: FeeSummary): string {
 
   if (summary.byRecipient.length > 0) {
     lines.push("");
-    lines.push("*By recipient:*");
+    lines.push(`*${escapeMd(t.byRecipientHeading)}:*`);
     for (const entry of summary.byRecipient) {
       lines.push(
         `\\- ${escapeMd(shortAddress(entry.recipient))}: ${escapeMd(formatUsdc(entry.total))}`,

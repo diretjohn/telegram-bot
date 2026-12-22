@@ -1,11 +1,10 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { sanitizeShareLink, appUrlFor, appTargetFor } from "../../src/notifications/app-links.js";
-import type { DecodedEvent } from "../../src/stellar/decode.js";
+import { sanitizeShareLink, appUrlFor, appTargetFor } from "../dist/notifications/app-links.js";
 
 const BASE = "https://app.mimir.example";
 
-function ev(payload: DecodedEvent["payload"]): DecodedEvent {
+function ev(payload) {
   return {
     source: "market",
     contractId: "CTEST",
@@ -19,7 +18,7 @@ function ev(payload: DecodedEvent["payload"]): DecodedEvent {
     operationIndex: 0,
     inSuccessfulContractCall: true,
     payload,
-  } as DecodedEvent;
+  };
 }
 
 describe("sanitizeShareLink (#924)", () => {
@@ -68,7 +67,9 @@ describe("appUrlFor routes through sanitizeShareLink (#924)", () => {
       { route: "claims", id: "7" },
     );
     assert.deepEqual(
-      appTargetFor(ev({ name: "market_created", marketId: 3, question: "q", captain: "G", feeBps: 1, deadline: 1 })),
+      appTargetFor(
+        ev({ name: "market_created", marketId: 3, question: "q", captain: "G", feeBps: 1, deadline: 1 }),
+      ),
       { route: "squads", id: "3" },
     );
     assert.equal(appTargetFor(ev({ name: "withdrawal", to: "G", amount: 1n })), null);
@@ -85,7 +86,13 @@ describe("appUrlFor routes through sanitizeShareLink (#924)", () => {
   });
 
   it("returns null when no base URL is configured", () => {
-    assert.equal(appUrlFor(ev({ name: "claim_created", claimId: 1, creator: "G", category: "c" }), null), null);
-    assert.equal(appUrlFor(ev({ name: "claim_created", claimId: 1, creator: "G", category: "c" }), undefined), null);
+    assert.equal(
+      appUrlFor(ev({ name: "claim_created", claimId: 1, creator: "G", category: "c" }), null),
+      null,
+    );
+    assert.equal(
+      appUrlFor(ev({ name: "claim_created", claimId: 1, creator: "G", category: "c" }), undefined),
+      null,
+    );
   });
 });

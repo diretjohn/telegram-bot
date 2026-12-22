@@ -7,6 +7,7 @@ import test from "node:test";
 import { promisify } from "node:util";
 
 import {
+  classifyQuarantineArtifactName,
   defaultRedactionProbes,
   findCaseCollisions,
   formatCheckLine,
@@ -14,6 +15,7 @@ import {
   runDoctor,
   runRedactionSelfCheck,
   satisfiesNodeEngine,
+  summarizeQuarantineArtifacts,
 } from "../dist/doctor-cli.js";
 import { Logger } from "../dist/logger.js";
 
@@ -567,5 +569,155 @@ test("runDoctor case-collisions check reports each colliding pair in the message
     assert.match(check.message, /alpha/);
     assert.match(check.message, /Beta/);
     assert.match(check.message, /beta/);
+  });
+});
+
+// ── Quarantined state-file summary tests ─────────────────────────────────────
+
+test("classifyQuarantineArtifactName matches only quarantine artifact names", () => {
+  const iso = classifyQuarantineArtifactName("cursor.json.corrupt.2026-11-19T00-00-00-000Z");
+  assert.deepEqual(iso, { kind: "corrupt-copy", stampMs: Date.UTC(2026, 10, 19, 0, 0, 0) });
+
+  // Collision-avoidance suffixes from the poller's exclusive-copy quarantine.
+  const suffixed = classifyQuarantineArtifactName("cursor.json.corrupt.2026-11-19T00-00-00-000Z.2");
+  assert.deepEqual(suffixed, { kind: "corrupt-copy", stampMs: Date.UTC(2026, 10, 19, 0, 0, 0) });
+
+  const epoch = classifyQuarantineArtifactName("digest-checkpoint.json.corrupt.1763472000000");
+  assert.deepEqual(epoch, { kind: "corrupt-copy", stampMs: 1763472000000 });
+
+  const event = classifyQuarantineArtifactName("quarantine-2026-11-19T00-00-00-000Z-000001.jsonl");
+  assert.deepEqual(event, { kind: "event-quarantine", stampMs: Date.UTC(2026, 10, 19, 0, 0, 0) });
+
+  // Live state, temp, backup, and unrelated quarantine-named files are ignored.
+  assert.equal(classifyQuarantineArtifactName("cursor.json"), null);
+  assert.equal(classifyQuarantineArtifactName("cursor.json.tmp"), null);
+  assert.equal(classifyQuarantineArtifactName("cursor.json.bak"), null);
+  assert.equal(classifyQuarantineArtifactName("cursor.json.backup-meta.json"), null);
+  assert.equal(classifyQuarantineArtifactName("quarantine-notes.txt"), null);
+  assert.equal(classifyQuarantineArtifactName("quarantine-000001.jsonl"), null);
+  assert.equal(classifyQuarantineArtifactName("message-index.json.corrupt.not-a-stamp"), null);
+});
+
+test("summarizeQuarantineArtifacts reports count, total bytes, and newest timestamp", () => {
+  const summary = summarizeQuarantineArtifacts([
+    { name: "a", sizeBytes: 10, stampMs: Date.UTC(2026, 10, 18), mtimeMs: 1 },
+    { name: "b", sizeBytes: 32, stampMs: null, mtimeMs: Date.UTC(2026, 10, 19, 12) },
+    { name: "c", sizeBytes: 5, stampMs: Date.UTC(2026, 10, 1), mtimeMs: 2 },
+  ]);
+  assert.equal(summary.count, 3);
+  assert.equal(summary.totalBytes, 47);
+  assert.equal(summary.newestTimestamp, new Date(Date.UTC(2026, 10, 19, 12)).toISOString());
+});
+
+test("summarizeQuarantineArtifacts returns an empty summary for no artifacts", () => {
+  const summary = summarizeQuarantineArtifacts([]);
+  assert.deepEqual(summary, { count: 0, totalBytes: 0, newestTimestamp: null });
+});
+
+test("runDoctor reports OK quarantine summary when the state directory has no artifacts", async () => {
+  await withTempDir(async (dir) => {
+    const report = await runDoctor({
+      cwd: dir,
+      nodeVersion: "v20.18.0",
+      packageJsonPath: path.resolve("package.json"),
+      env: {
+        CURSOR_FILE: path.join(dir, "state", "cursor.json"),
+      },
+    });
+    const check = report.checks.find((c) => c.name === "quarantined-state-files");
+    assert.ok(check, "quarantined-state-files check must be present");
+    assert.equal(check.status, "OK");
+    assert.match(check.message, /No quarantined state files/);
+    assert.deepEqual(report.quarantine, { count: 0, totalBytes: 0, newestTimestamp: null });
+  });
+});
+
+test("runDoctor reports quarantined count, newest timestamp and total size without reading contents", async () => {
+  await withTempDir(async (dir) => {
+    await writeFile(
+      path.join(dir, ".env"),
+      [
+        `MARKET_CONTRACT_ID=${VALID_MARKET_ID}`,
+        `SQUAD_CONTRACT_ID=${VALID_SQUAD_ID}`,
+        `BOT_TOKEN=${validTestAuth}`,
+        `TELEGRAM_CHAT_ID=-1001234567890`,
+      ].join("\n"),
+    );
+    const stateDir = path.join(dir, "state");
+    await mkdir(stateDir, { recursive: true });
+    const canary = "SUPER_SECRET_QUARANTINE_PAYLOAD_NEVER_PRINT_ME";
+    const older = path.join(stateDir, "cursor.json.corrupt.2026-11-18T00-00-00-000Z");
+    const newer = path.join(stateDir, "message-index.json.corrupt.2026-11-19T01-02-03-004Z");
+    const epoch = path.join(stateDir, "digest-checkpoint.json.corrupt.1763472000000");
+    const eventRecord = path.join(stateDir, "quarantine-2026-11-17T00-00-00-000Z-000001.jsonl");
+    await writeFile(older, canary.repeat(4));
+    await writeFile(newer, canary);
+    await writeFile(epoch, "x");
+    await writeFile(eventRecord, canary.repeat(2));
+    // Live and unrelated files must not be counted.
+    await writeFile(path.join(stateDir, "cursor.json"), "{}");
+    await writeFile(path.join(stateDir, "cursor.json.tmp"), "{}");
+    await writeFile(path.join(stateDir, "cursor.json.bak"), "{}");
+    await writeFile(path.join(stateDir, "quarantine-notes.txt"), "not an artifact");
+
+    const report = await runDoctor({
+      cwd: dir,
+      nodeVersion: "v20.18.0",
+      packageJsonPath: path.resolve("package.json"),
+      env: {
+        CURSOR_FILE: path.join(stateDir, "cursor.json"),
+        MESSAGE_INDEX_FILE: path.join(stateDir, "message-index.json"),
+        DIGEST_CHECKPOINT_FILE: path.join(stateDir, "digest-checkpoint.json"),
+      },
+    });
+
+    const check = report.checks.find((c) => c.name === "quarantined-state-files");
+    assert.ok(check, "quarantined-state-files check must be present");
+    assert.equal(check.status, "WARN");
+    assert.match(check.message, /4 file\(s\)/);
+    assert.match(check.message, /newest 2026-11-19T01:02:03\.004Z/);
+    const expectedBytes =
+      4 * canary.length + canary.length + 1 + 2 * canary.length;
+    assert.match(check.message, new RegExp(`${expectedBytes} bytes total`));
+    assert.equal(report.ok, true);
+    assert.equal(report.quarantine.count, 4);
+    assert.equal(report.quarantine.totalBytes, expectedBytes);
+    assert.equal(report.quarantine.newestTimestamp, "2026-11-19T01:02:03.004Z");
+
+    // Quarantined file contents are never surfaced in any check line.
+    for (const entry of report.checks) {
+      assert.equal(entry.message.includes(canary), false);
+      assert.equal(formatCheckLine(entry).includes(canary), false);
+    }
+    assert.equal(report.quarantine.newestTimestamp.includes(canary), false);
+  });
+});
+
+test("runDoctor scans additional state directories such as the follow store directory", async () => {
+  await withTempDir(async (dir) => {
+    const stateDir = path.join(dir, "state");
+    const followDir = path.join(dir, "follow-state");
+    await mkdir(stateDir, { recursive: true });
+    await mkdir(followDir, { recursive: true });
+    await writeFile(
+      path.join(followDir, "follow-store.json.corrupt.2026-11-16T00-00-00-000Z"),
+      "zz",
+    );
+
+    const report = await runDoctor({
+      cwd: dir,
+      nodeVersion: "v20.18.0",
+      packageJsonPath: path.resolve("package.json"),
+      env: {
+        CURSOR_FILE: path.join(stateDir, "cursor.json"),
+        FOLLOW_FILE: path.join(followDir, "follow-store.json"),
+      },
+    });
+
+    const check = report.checks.find((c) => c.name === "quarantined-state-files");
+    assert.equal(check.status, "WARN");
+    assert.equal(report.quarantine.count, 1);
+    assert.equal(report.quarantine.totalBytes, 2);
+    assert.equal(report.quarantine.newestTimestamp, "2026-11-16T00:00:00.000Z");
   });
 });

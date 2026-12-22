@@ -49,6 +49,7 @@ The compose file sets the following environment variables for the `bot` service:
 
 - `MIMIR_PROFILE=mock` — uses mock profile settings (dry-run behaviour, no real Token).
 - `STELLAR_RPC_URL=http://mock-rpc:8000` — points the bot at the mock RPC service.
+- `ALLOW_INSECURE_RPC=true` — permits plain http to the non-loopback compose hostname `mock-rpc` for this local mock only.
 - `TELEGRAM_BOT_TOKEN=`${TELEGRAM_BOT_TOKEN:-}` — optional; leave unset to run with the fake Telegram client when available.
 
 Override any of these by exporting them in your shell or via an `.env` file before running compose.
@@ -73,6 +74,31 @@ Both services run as a non-root user, matching the production `Dockerfile`, and 
 - `security_opt: ["no-new-privileges:true"]` — processes cannot gain new privileges through setuid or setgid binaries.
 
 Do not run the mock stack in production.
+
+The build context excludes local state before `COPY . .`: `data/`, `.env` and `.env.*` (except `.env.example`), logs, coverage output, and editor/OS files. The mock stack gets its settings from `docker-compose.mock.yml` and stores state in the `mock-data` volume, not in the image.
+
+### Image contents
+
+The image never carries credentials or state: `.dockerignore` excludes dotenv
+files (`.env`, `.env.*`, `*.env`) and runtime state (`data/*`, `cursor.json*`,
+`*.jsonl`, `*.db`, `*.bak`), and the runtime stage of the `Dockerfile` copies
+only `dist/` and `package*.json`. `.env.example` is the one dotenv-shaped file
+that ships — it is a credential-free template.
+
+CI enforces this on every push and pull request: it builds the image locally
+(no registry credentials, no push), lists the files inside the container, and
+fails if any forbidden path is present. Reproduce it locally with:
+
+```bash
+docker build --tag mimir-telegram-bot:local .
+docker run --rm --entrypoint sh mimir-telegram-bot:local \
+  -c 'find /app -maxdepth 4 \( -name ".*" -o -name "*.json" -o -name "*.jsonl" -o -name "*.db" -o -name "*.sqlite*" -o -name "*.bak" \) -print' \
+  > image-contents.txt
+node scripts/check-image-contents.mjs --list image-contents.txt --context .
+```
+
+`npm run image:check` runs the build-context half of the same check without
+Docker.
 
 ## Common Commands
 

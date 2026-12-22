@@ -66,6 +66,8 @@ export interface CommandDeps {
   digestWindow?: PendingDigestWindow | undefined;
   /** Decoded claim events in the same bounded window as `/events`. */
   recentClaimEvents?: () => readonly DecodedEvent[];
+  /** Squad `market_created` / `resolved` events in the same window, for `/closing`. */
+  recentSquadEvents?: () => readonly DecodedEvent[];
   /** Retained canonical event summaries for `/events`. */
   recentEvents?:
     | (() => readonly CanonicalEventSummary[])

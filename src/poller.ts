@@ -54,7 +54,8 @@
 
 import { createHash, randomUUID } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
-import { copyFile, mkdir, readFile, rename, writeFile, unlink } from "node:fs/promises";
+import { copyFile, mkdir, readFile, writeFile, unlink } from "node:fs/promises";
+import { reportLeftoverTempFiles, writeStateFileAtomic } from "./utils/stateFile.js";
 import path from "node:path";
 
 import type { rpc } from "@stellar/stellar-sdk";
@@ -74,7 +75,12 @@ import type { SendExtra } from "./bot.js";
 import { createCategoryCounter } from "./commands/categories.js";
 import { isForumTopicClosed } from "./notifications/notifier.js";
 import { appendAuditFile, auditEntry, createAuditLog, type AuditLog } from "./audit.js";
-import { DEFAULT_SHUTDOWN_TIMEOUT_MS, type BotConfig } from "./config.js";
+import {
+  DEFAULT_CONSECUTIVE_FAILURE_EXIT_THRESHOLD,
+  DEFAULT_SHUTDOWN_TIMEOUT_MS,
+  type BotConfig,
+} from "./config.js";
+import { EXIT_RPC_PERSISTENT } from "./exitCodes.js";
 import { EventDedupWindow } from "./dedup.js";
 import {
   createDeadLetterQueue,
@@ -797,6 +803,8 @@ export interface PollerDeps {
    * Plain-text message sent to the operator's private chat.
    */
   notifyOperator?: ((text: string) => Promise<void>) | undefined;
+  /** Called after cycle cursor persistence completes at the failure threshold. */
+  onPersistentRpcFailure?: ((consecutiveFailures: number) => void | Promise<void>) | undefined;
   /**
    * Operator audit trail. A fresh one is created when omitted, so the poller
    * keeps working in callers that do not care about auditing (tests, tooling).
@@ -820,13 +828,6 @@ export interface PollerDeps {
   onOrphanedJournalEntry?: (
     orphan: OrphanedJournalEntry,
   ) => OrphanDecision | Promise<OrphanDecision>;
-  /**
-   * Called once when `CONSECUTIVE_FAILURE_EXIT_THRESHOLD` is reached after a
-   * full cycle with no successful target scan. The entry point uses this hook
-   * to drain and exit with `EXIT_RPC_PERSISTENT` (3); the poller itself never
-   * calls `process.exit()`.
-   */
-  onPersistentFailure?: (consecutiveFailures: number) => void | Promise<void>;
   /**
    * Tuning for the rolling activity baseline. Defaults are production values;
    * tests can shrink the window to observe a comparison quickly.
@@ -1056,10 +1057,40 @@ export function classifyCursorFsError(err: unknown): {
   return { kind: "io", errnoCode, diagnosticCode: "CURSOR_IO_ERROR" };
 }
 
+/**
+ * Stamp shared by quarantine copies of corrupt state files
+ * (`<stateFile>.corrupt.<stamp>`). Colons and dots are replaced with dashes so
+ * the stamp is safe on filesystems that reject them in file names.
+ */
+function formatQuarantineStamp(at: Date = new Date()): string {
+  return at.toISOString().replace(/[:.]/g, "-");
+}
+
+/**
+ * Parse a quarantine stamp back to epoch milliseconds.
+ *
+ * Two shapes are accepted: the dashed ISO stamp produced by
+ * {@link formatQuarantineStamp} (`2026-11-19T00-00-00-000Z`) and the bare
+ * epoch-milliseconds stamp used by some state writers. Returns null when the
+ * stamp cannot be understood, so callers can fall back to file mtime.
+ */
+export function parseQuarantineStampMs(stamp: string): number | null {
+  if (/^\d{1,15}$/.test(stamp)) {
+    const epochMs = Number(stamp);
+    return Number.isFinite(epochMs) ? epochMs : null;
+  }
+  const isoMatch = /^(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z$/.exec(stamp);
+  if (isoMatch) {
+    const iso = `${isoMatch[1]}T${isoMatch[2]}:${isoMatch[3]}:${isoMatch[4]}.${isoMatch[5]}Z`;
+    const parsed = Date.parse(iso);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
 /** Stable first-choice quarantine path next to the live cursor file. */
 export function cursorQuarantinePath(cursorFile: string, at: Date = new Date()): string {
-  const stamp = at.toISOString().replace(/[:.]/g, "-");
-  return `${cursorFile}.corrupt.${stamp}`;
+  return `${cursorFile}.corrupt.${formatQuarantineStamp(at)}`;
 }
 
 /**
@@ -1737,10 +1768,10 @@ export async function writeBackupMetadata(
   metadata: CursorBackupMetadata,
 ): Promise<void> {
   const metaPath = cursorBackupMetadataPath(cursorFile);
-  const tmp = `${metaPath}.tmp-${process.pid}-${randomUUID()}`;
   await mkdir(path.dirname(metaPath), { recursive: true });
-  await writeFile(tmp, `${JSON.stringify(metadata, null, 2)}\n`, "utf8");
-  await rename(tmp, metaPath);
+  await writeStateFileAtomic(metaPath, `${JSON.stringify(metadata, null, 2)}\n`, {
+    tmpPath: `${metaPath}.tmp-${process.pid}-${randomUUID()}`,
+  });
 }
 
 export async function readBackupMetadata(cursorFile: string): Promise<CursorBackupMetadata | null> {
@@ -2224,6 +2255,8 @@ export function createPoller(deps: PollerDeps) {
   const targetInitialBackoff = deps.targetBackoffOptions?.initialBackoffMs ?? config.pollIntervalMs;
   const targetMaxBackoff = deps.targetBackoffOptions?.maxBackoffMs ?? DEFAULT_TARGET_MAX_BACKOFF_MS;
   const targetBackoffFactor = deps.targetBackoffOptions?.backoffFactor ?? DEFAULT_TARGET_BACKOFF_FACTOR;
+  const consecutiveFailureExitThreshold =
+    config.consecutiveFailureExitThreshold ?? DEFAULT_CONSECUTIVE_FAILURE_EXIT_THRESHOLD;
   const circuitThreshold = deps.circuitBreakerOptions?.failureThreshold ?? DEFAULT_CIRCUIT_FAILURE_THRESHOLD;
   const circuitCooldown = deps.circuitBreakerOptions?.cooldownMs ?? DEFAULT_CIRCUIT_COOLDOWN_MS;
   const rpcEndpoint = normalizeRpcEndpoint(config.rpcUrl);
@@ -2683,9 +2716,7 @@ export function createPoller(deps: PollerDeps) {
 
     try {
       await mkdir(path.dirname(countersFile), { recursive: true });
-      const tmp = `${countersFile}.tmp`;
-      await writeFile(tmp, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
-      await rename(tmp, countersFile);
+      await writeStateFileAtomic(countersFile, `${JSON.stringify(payload, null, 2)}\n`);
       countersDirty = false;
       return true;
     } catch (err) {
@@ -2949,10 +2980,9 @@ export function createPoller(deps: PollerDeps) {
       await mkdir(path.dirname(config.cursorFile), { recursive: true });
       // Write-then-rename: a crash mid-write must not leave a truncated file
       // that sends the next start back to the beginning of the retained window.
-      const tmp = `${config.cursorFile}.tmp`;
-      await writeFile(tmp, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
-      await deps.onStateWriteCheckpoint?.("cursor-temp-written");
-      await rename(tmp, config.cursorFile);
+      await writeStateFileAtomic(config.cursorFile, `${JSON.stringify(payload, null, 2)}\n`, {
+        afterWrite: () => deps.onStateWriteCheckpoint?.("cursor-temp-written"),
+      });
       await deps.onStateWriteCheckpoint?.("cursor-renamed");
       // Copy the committed file to the backup. `copyFile` is not atomic
       // cross-filesystem, but the backup is always at least one generation
@@ -4272,12 +4302,28 @@ export function createPoller(deps: PollerDeps) {
       logSampledError("cycle", `[poller] cycle threw: ${errorMessage(err)}`);
       inFlight = false;
     }
-    if (stopped || paused) return;
-    const threshold = config.consecutiveFailureExitThreshold ?? 0;
-    if (threshold > 0 && status.consecutiveFailures >= threshold) {
-      await deps.onPersistentFailure?.(status.consecutiveFailures);
+    // Only a host that handles the exit (index.ts) opts into stopping; embedded
+    // pollers without a handler keep cycling as before.
+    if (
+      deps.onPersistentRpcFailure !== undefined &&
+      status.consecutiveFailures >= consecutiveFailureExitThreshold
+    ) {
+      stopped = true;
+      Logger.error(
+        "poller",
+        `[poller] ${status.consecutiveFailures} consecutive poll cycles failed; ` +
+          `requesting restart with exit code ${EXIT_RPC_PERSISTENT} ` +
+          `(threshold ${consecutiveFailureExitThreshold})`,
+        {
+          action: "rpc_persistent_failure",
+          consecutiveFailures: status.consecutiveFailures,
+          threshold: consecutiveFailureExitThreshold,
+        },
+      );
+      await deps.onPersistentRpcFailure?.(status.consecutiveFailures);
       return;
     }
+    if (stopped || paused) return;
     if (resumePending) {
       resumePending = false;
       schedule(0);
@@ -4373,6 +4419,15 @@ export function createPoller(deps: PollerDeps) {
         };
         process.on("SIGINT", earlySignalHandlers.SIGINT);
         process.on("SIGTERM", earlySignalHandlers.SIGTERM);
+      }
+
+      try {
+        await reportLeftoverTempFiles(
+          [config.cursorFile, config.countersFile, cursorBackupMetadataPath(config.cursorFile)],
+          (message, fields) => Logger.warn("poller", message, fields),
+        );
+      } catch {
+        // Best-effort diagnostic only; startup must not fail on it.
       }
 
       try {
@@ -4652,6 +4707,11 @@ export function createPoller(deps: PollerDeps) {
 
     recentClaimEvents(): readonly DecodedEvent[] {
       return recentEvents.claimEvents();
+    },
+
+    /** Retained squad market lifecycle events backing `/closing`. */
+    recentSquadEvents(): readonly DecodedEvent[] {
+      return recentEvents.squadMarketEvents();
     },
 
     /**

@@ -1,9 +1,37 @@
 node_modules
 npm-debug.log
+npm-debug.log*
+*.log
+*.tsbuildinfo
 dist
+coverage
 .git
 .gitignore
+# Dotenv files carry TELEGRAM_BOT_TOKEN; the image is configured through the
+# environment. `.env.example` is the credential-free template and stays in the
+# context (pinned by tests/image-contents.test.mjs).
 .env
+.env.*
+*.env
+*.env.*
+!.env.example
+# Runtime state belongs in the mounted /app/data volume, never in a layer.
+data/*
+!data/.gitkeep
+*.cursor.json
+cursor.json
+cursor.json.*
+*.bak
+*.corrupt.*
+*.sqlite
+*.sqlite3
+*.db
+*.jsonl
+# Editor / OS local state.
+.DS_Store
+Thumbs.db
+.idea/
+config.bat
 .dockerignore
 tests
 docs

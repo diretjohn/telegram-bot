@@ -8,9 +8,13 @@
  * Acquisition is exclusive-create (`O_EXCL` / `wx`). A lock whose pid is dead
  * (or whose file is corrupt) is treated as stale and removed so a supervisor
  * restart can reclaim ownership. A live foreign pid fails loud and fast.
+ *
+ * Stale-lock takeover uses an atomic `.stealing` marker file so that exactly
+ * one contender proceeds to rewrite the metadata. This eliminates the
+ * read-then-unlink race where a fresh lock could be deleted.
  */
 
-import { mkdir, open, readFile, unlink } from "node:fs/promises";
+import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -114,6 +118,8 @@ export interface AcquireLockOptions {
   pid?: number;
   hostname?: string;
   now?: () => number;
+  /** Optional custom process-alive check (used for testing). */
+  isProcessAlive?: (pid: number) => boolean;
 }
 
 function errorMessage(err: unknown): string {
@@ -133,6 +139,8 @@ export function isProcessAlive(pid: number): boolean {
   }
 }
 
+const STEALING_SUFFIX = ".stealing";
+
 async function readLockFile(lockFile: string): Promise<LockPayload | null> {
   try {
     const raw = await readFile(lockFile, "utf8");
@@ -150,9 +158,9 @@ async function readLockFile(lockFile: string): Promise<LockPayload | null> {
   }
 }
 
-async function unlinkQuiet(lockFile: string): Promise<void> {
+async function unlinkQuiet(filePath: string): Promise<void> {
   try {
-    await unlink(lockFile);
+    await unlink(filePath);
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
     if (code !== "ENOENT") throw err;
@@ -172,6 +180,7 @@ export async function acquireInstanceLock(
   const hostname = opts.hostname ?? os.hostname();
   const now = opts.now ?? Date.now;
   const staleMs = opts.staleMs ?? 24 * 60 * 60 * 1000;
+  const isProcessAliveFn = opts.isProcessAlive ?? isProcessAlive;
 
   await mkdir(path.dirname(lockFile), { recursive: true });
 
@@ -182,19 +191,60 @@ export async function acquireInstanceLock(
     acquiredAt: new Date(now()).toISOString(),
   };
 
+  const stealingPath = lockFile + STEALING_SUFFIX;
+
   async function tryCreate(): Promise<boolean> {
     try {
-      const fh = await open(lockFile, "wx");
-      try {
-        await fh.writeFile(`${JSON.stringify(payload, null, 2)}\n`, "utf8");
-      } finally {
-        await fh.close();
-      }
+      await writeFile(lockFile, `${JSON.stringify(payload, null, 2)}\n`, { encoding: "utf8", flag: "wx" });
       return true;
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
       if (code === "EEXIST") return false;
       throw err;
+    }
+  }
+
+  async function tryStealStaleLock(existing: LockPayload | null): Promise<boolean> {
+    // Try to become the designated stealer by creating the marker exclusively.
+    try {
+      await writeFile(stealingPath, `${pid}\n`, { encoding: "utf8", flag: "wx" });
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === "EEXIST") {
+        // Another stealer exists. Check if it's abandoned.
+        try {
+          const markerRaw = await readFile(stealingPath, "utf8");
+          const markerPid = Number.parseInt(markerRaw.trim(), 10);
+          if (Number.isInteger(markerPid) && markerPid > 0 && !isProcessAliveFn(markerPid)) {
+            // Abandoned stealing attempt — remove marker and retry.
+            await unlinkQuiet(stealingPath);
+            return tryStealStaleLock(existing);
+          }
+        } catch {
+          // Marker unreadable — treat as abandoned.
+          await unlinkQuiet(stealingPath);
+          return tryStealStaleLock(existing);
+        }
+        return false;
+      }
+      throw err;
+    }
+
+    // We hold the stealing marker. Re-check that the lock is still the stale
+    // one we judged; another contender may have replaced it meanwhile.
+    try {
+      const current = await readLockFile(lockFile);
+      const unchanged =
+        current === null
+          ? existing === null
+          : existing !== null &&
+            current.pid === existing.pid &&
+            current.acquiredAt === existing.acquiredAt;
+      if (!unchanged) return false;
+      await writeFile(lockFile, `${JSON.stringify(payload, null, 2)}\n`, { encoding: "utf8", flag: "w" });
+      return true;
+    } finally {
+      await unlinkQuiet(stealingPath);
     }
   }
 
@@ -220,7 +270,7 @@ export async function acquireInstanceLock(
     }
 
     const existing = await readLockFile(lockFile);
-    if (existing && isProcessAlive(existing.pid) && existing.pid !== pid) {
+    if (existing && isProcessAliveFn(existing.pid) && existing.pid !== pid) {
       throw new InstanceLockError(
         `Another bot instance is already running (pid ${existing.pid} on ${existing.hostname}, ` +
           `lock ${lockFile}, acquired ${existing.acquiredAt}). ` +
@@ -235,10 +285,33 @@ export async function acquireInstanceLock(
         ? `same pid ${existing.pid} left a leftover lock`
         : `pid ${existing.pid} is not running` +
           (age > staleMs ? " and lock exceeded stale budget" : "")
-      : "lock file unreadable or corrupt";
+      : "lock file missing or unreadable/corrupt";
 
     console.warn(`[lock] removing stale lock at ${lockFile}: ${reason}`);
-    await unlinkQuiet(lockFile);
+
+    // Attempt atomic takeover via stealing marker.
+    if (await tryStealStaleLock(existing)) {
+      let released = false;
+      return {
+        path: lockFile,
+        payload,
+        async release() {
+          if (released) return;
+          released = true;
+          try {
+            const existing = await readLockFile(lockFile);
+            if (existing && existing.pid === pid) {
+              await unlinkQuiet(lockFile);
+            }
+          } catch (err) {
+            console.warn(`[lock] release failed: ${errorMessage(err)}`);
+          }
+        },
+      };
+    }
+
+    // Another stealer won; loop to re-read and verify.
+    await new Promise((r) => setTimeout(r, 10));
   }
 
   throw new InstanceLockError(`Could not acquire instance lock at ${lockFile} after retries`);

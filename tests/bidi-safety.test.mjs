@@ -1,14 +1,12 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { sanitizeUserText, stripBidiControls } from "../../src/notifications/sanitize.js";
+import { sanitizeUserText, stripBidiControls } from "../dist/notifications/sanitize.js";
 import {
   formatEvent,
   formatPlainTextEvent,
   isolateAmount,
-} from "../../src/notifications/format.js";
-import { formatEventHtml } from "../../src/notifications/html.js";
-import type { DecodedEvent } from "../../src/stellar/decode.js";
-import type { StellarConfig } from "../../src/config.js";
+} from "../dist/notifications/format.js";
+import { formatEventHtml } from "../dist/notifications/html.js";
 
 const CONFIG = {
   marketContractId: "CA",
@@ -18,11 +16,11 @@ const CONFIG = {
   rpcUrl: "https://soroban-testnet.stellar.org",
   explorerBase: "https://stellar.expert/explorer/testnet",
   locale: "en",
-} as unknown as StellarConfig;
+};
 
 const BIDI_ANY = /[\u200E\u200F\u202A-\u202E\u2066-\u2069]/u;
 
-function ev(payload: DecodedEvent["payload"], extra: Partial<DecodedEvent> = {}): DecodedEvent {
+function ev(payload, extra = {}) {
   return {
     source: "market",
     contractId: "CTEST",
@@ -37,7 +35,7 @@ function ev(payload: DecodedEvent["payload"], extra: Partial<DecodedEvent> = {})
     inSuccessfulContractCall: true,
     payload,
     ...extra,
-  } as DecodedEvent;
+  };
 }
 
 describe("sanitizeUserText / stripBidiControls (#920)", () => {

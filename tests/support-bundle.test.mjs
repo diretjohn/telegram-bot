@@ -161,3 +161,34 @@ test("collectSupportBundle reads local schema versions and records unreadable fi
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+// ── Doctor quarantine summary passthrough ────────────────────────────────────
+
+test("buildSupportBundle carries the doctor quarantine summary through, redacting nothing but metadata", () => {
+  const bundle = buildSupportBundle({
+    now: Date.UTC(2026, 10, 18),
+    doctor: {
+      ok: true,
+      checks: [
+        {
+          name: "quarantined-state-files",
+          status: "WARN",
+          message: "Quarantined state files present in data: 2 file(s), newest 2026-11-19T01:02:03.004Z, 12 bytes total",
+        },
+      ],
+      quarantine: { count: 2, totalBytes: 12, newestTimestamp: "2026-11-19T01:02:03.004Z" },
+    },
+  });
+  assert.equal(bundle.doctor.quarantine.count, 2);
+  assert.equal(bundle.doctor.quarantine.totalBytes, 12);
+  assert.equal(bundle.doctor.quarantine.newestTimestamp, "2026-11-19T01:02:03.004Z");
+  assert.equal(bundle.doctor.checks[0].status, "WARN");
+});
+
+test("buildSupportBundle reports a null quarantine summary when the doctor report omits it", () => {
+  const bundle = buildSupportBundle({
+    now: Date.UTC(2026, 10, 18),
+    doctor: { ok: true, checks: [] },
+  });
+  assert.equal(bundle.doctor.quarantine, null);
+});

@@ -114,6 +114,13 @@ docker run -d \
   mimir-telegram-bot
 ```
 
+`.dockerignore` keeps local state out of the build context: `data/`, `.env` and
+`.env.*` (except `.env.example`), logs, coverage output, and editor/OS files.
+Configuration is supplied at run time with `--env-file .env` (or compose
+environment variables), and state lives in the mounted `data/` volume. The image
+contains `dist/`, the package files and production dependencies needed at
+run time.
+
 The image runs `node dist/index.js` directly (exec-form `CMD`, node as PID 1),
 the same program `npm start` runs, so `docker stop` triggers the graceful
 drain described in [Graceful shutdown](#graceful-shutdown).
@@ -142,6 +149,7 @@ and populated summaries with `parse_mode: "MarkdownV2"`.
 | `/help` | Same, plus the command list |
 | `/claim <claim_id>` | Show recent events for one non-negative claim ID in ledger order, e.g. `/claim 42`. Available in allowed chats. The bot searches the last 100 observed events in memory. A restart clears this window, so an unseen ID may still exist on-chain. |
 | `/activity` | Summarize retained recent event activity: claim and squad counts, total stake, and total deposit volume. Available in allowed chats. |
+| `/closing [horizon]` | List open squad markets whose deadline falls within the horizon, soonest first, e.g. `/closing 6h`. The horizon is a whole number of minutes, hours or days (`90m`, `6h`, `2d`; a bare number means hours) from `1m` to `7d`, default `24h`; anything else gets the usage message. Shows at most 20 markets. Available in allowed chats. Reads the same in-memory window of the last 100 observed events as `/claim`, so a market created before that window or before a restart is not listed. |
 | `/status` | Chain tip, the RPC's retained-history floor, the chain clock skew (newest chain close time the bot has seen, against its own clock), both watched contract ids, the last ledger an event was seen in per contract, the persisted cursor, poll/send/skip/dedup counters (plus messages dropped by a shutdown drain and cursors automatically rewound to the retained floor), and the last error |
 | `/audit` | Operator only. The operator audit report: recent scan failures, send failures, skipped and cap-dropped events, cursor problems — redacted and bounded (see [Operator audit trail](#operator-audit-trail)) |
 | `/contracts` | The two contract ids this bot watches (`mimir-market`, `mimir-squad`) and a [stellar.expert](https://stellar.expert) link for each. Reads only from config, so it answers the same during a cold start, a run of RPC failures, or between restarts — unlike `/status`, there is nothing here that can be "unhealthy" |
@@ -253,21 +261,17 @@ failures from intentional stops:
 |---:|---|---|
 | `0` | Graceful shutdown after the drain and teardown complete | Treat as a clean stop; restart only under an explicit always/restart policy. |
 | `1` | Fatal startup/runtime error | Alert and fix the cause before retrying. |
-| `2` | Telegram rejected `BOT_TOKEN` (HTTP 401 on `getMe`, `getUpdates`, or `setWebhook`) | Replace the token before restarting. |
-| `3` | Persistent Stellar RPC failures reached `CONSECUTIVE_FAILURE_EXIT_THRESHOLD` | A bounded automatic restart is expected; alert if it repeats. |
+| `2` | Telegram rejected `BOT_TOKEN` | Replace the token before restarting. |
+| `3` | Persistent Stellar RPC failures reached the configured threshold | A bounded automatic restart is expected; alert if it repeats. |
 | `4` | CLI usage/input error | Fix the invocation or input; do not retry unchanged. |
 | `130` | A second `SIGINT` forced exit during the graceful-shutdown drain | Intentional operator stop, not an application crash. |
 | `143` | A second `SIGTERM` forced exit during the graceful-shutdown drain | Intentional stop/deploy termination, not an application crash. |
 
-`CONSECUTIVE_FAILURE_EXIT_THRESHOLD` defaults to `0` (disabled), preserving the
-fail-soft poll loop with structured warnings at `5, 10, 25, 50, 100` consecutive
-failed cycles. Set it to a positive integer to opt into exit code `3`: once that
-many full cycles fail in a row, the process drains, flushes the cursor, and exits
-deliberately so the supervisor can restart it with a fresh RPC connection and
-reset backoff.
-
-A test (`tests/exit-codes.test.mjs`) requires every documented code to have a
-call site — passed to `process.exit()` or returned by a CLI — or an explicit
+Codes `2`, `3`, and `4` are currently reserved: they are documented in the
+exit-code taxonomy (`src/exitCodes.ts`) ahead of their wiring so the numbering
+stays stable for supervisors, but no code path emits them yet. A test
+(`tests/exit-codes.test.mjs`) requires every documented code to have a call
+site — passed to `process.exit()` or returned by a CLI — or an explicit
 reserved entry with a reason, so a code cannot silently stay dead or become
 emitted without the reserved entry being removed.
 
@@ -825,9 +829,11 @@ Notifications only link `https:` URLs, so `STELLAR_EXPLORER_BASE_URL` and
 fail fast at startup. The `mock` profile also accepts loopback `http:` URLs.
 See [docs/notification-links.md](docs/notification-links.md).
 endpoint without embedded credentials (`user:pass@host` is rejected before
-startup, reporting only the affected configuration key), and
-`STELLAR_NETWORK_PASSPHRASE` controls network labeling for explorer links. The
-client sends no signing material and creates no wallet. Explorer path components
+startup, reporting only the affected configuration key). Non-loopback RPC
+endpoints must use `https://`; plain `http://` is accepted only for loopback
+hosts or when `ALLOW_INSECURE_RPC=true` is explicitly set for a trusted private
+network. `STELLAR_NETWORK_PASSPHRASE` controls network labeling for explorer
+links. The client sends no signing material and creates no wallet. Explorer path components
 are URL-encoded; custom `STELLAR_EXPLORER_BASE_URL` values are supported without
 changing cursor or decoder compatibility, but must be `https:` URLs the link
 policy can render (loopback `http:` only in the `mock` profile).

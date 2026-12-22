@@ -1,9 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { formatNotificationExport, formatPlainTextEvent } from "../../src/notifications/format.js";
-import { formatFallbackEventHtml } from "../../src/notifications/html.js";
-import type { DecodedEvent } from "../../src/stellar/decode.js";
-import type { StellarConfig } from "../../src/config.js";
+import { formatNotificationExport, formatPlainTextEvent } from "../dist/notifications/format.js";
+import { formatFallbackEventHtml } from "../dist/notifications/html.js";
 
 const CONFIG = {
   marketContractId: "CA",
@@ -13,9 +11,9 @@ const CONFIG = {
   rpcUrl: "https://soroban-testnet.stellar.org",
   explorerBase: "https://stellar.expert/explorer/testnet",
   locale: "en",
-} as unknown as StellarConfig;
+};
 
-function makeEvent(payload: DecodedEvent["payload"], txHash = ""): DecodedEvent {
+function makeEvent(payload, txHash = "") {
   return {
     source: payload.name === "deposited" || payload.name === "market_created" ? "squad" : "market",
     contractId: "CTEST",
@@ -29,7 +27,7 @@ function makeEvent(payload: DecodedEvent["payload"], txHash = ""): DecodedEvent 
     operationIndex: 0,
     inSuccessfulContractCall: true,
     payload,
-  } as DecodedEvent;
+  };
 }
 
 describe("formatNotificationExport — accessible plaintext contract (#921)", () => {
@@ -52,12 +50,15 @@ describe("formatNotificationExport — accessible plaintext contract (#921)", ()
   });
 
   it("no-image boundary: event with no txHash still yields a complete plain summary", () => {
-    const ev = makeEvent({
-      name: "claim_challenged",
-      claimId: 42,
-      challenger: "GABCDEFGHIJKLMNOPQRSTUVWXYZ234567ABCDEFGHIJKLMNOPQRSTUV",
-      stake: 12_345_678n,
-    }, "");
+    const ev = makeEvent(
+      {
+        name: "claim_challenged",
+        claimId: 42,
+        challenger: "GABCDEFGHIJKLMNOPQRSTUVWXYZ234567ABCDEFGHIJKLMNOPQRSTUV",
+        stake: 12_345_678n,
+      },
+      "",
+    );
     const out = formatPlainTextEvent(CONFIG, ev);
     assert.ok(out);
     assert.match(out, /Claim #42 challenged/);
@@ -69,10 +70,26 @@ describe("formatNotificationExport — accessible plaintext contract (#921)", ()
   });
 
   it("no emoji-only lines: every line with a non-ASCII char also has an ASCII letter", () => {
-    const cases: DecodedEvent["payload"][] = [
-      { name: "claim_created", claimId: 1, category: "crypto", creator: "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" },
-      { name: "claim_resolved", claimId: 2, winnerSide: 2, summary: "ok", confidence: 90, evidenceHash: "00" },
-      { name: "withdrawal", to: "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", amount: 5_000_000n },
+    const cases = [
+      {
+        name: "claim_created",
+        claimId: 1,
+        category: "crypto",
+        creator: "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      },
+      {
+        name: "claim_resolved",
+        claimId: 2,
+        winnerSide: 2,
+        summary: "ok",
+        confidence: 90,
+        evidenceHash: "00",
+      },
+      {
+        name: "withdrawal",
+        to: "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        amount: 5_000_000n,
+      },
     ];
     for (const payload of cases) {
       const out = formatPlainTextEvent(CONFIG, makeEvent(payload));

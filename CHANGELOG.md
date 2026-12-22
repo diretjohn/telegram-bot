@@ -8,6 +8,19 @@ All notable changes to this project are documented here.
 
 ### Added
 
+**`/closing [horizon]` command** (#1291)
+
+- Lists open squad markets whose deadline falls within the horizon, soonest
+  first, using the injected clock (`deps.now`). The horizon is `<n>m`, `<n>h`
+  or `<n>d` (a bare number means hours), from `1m` to `7d`, default `24h`;
+  anything else replies with a usage message. At most 20 markets are listed,
+  then a count of the rest.
+- The retained event window (`RecentEventStore`) now also keeps squad
+  `market_created` / `resolved` events, exposed as
+  `poller.recentSquadEvents()` and `CommandDeps.recentSquadEvents`.
+  `closingSoonMessage()` takes an optional `{ horizonLabel }`; without it the
+  output is unchanged. Covered by `tests/closing-command.test.mjs`.
+
 **Scan diff JSON output** (#1315)
 
 - `npm run scan-diff -- <before.json> <after.json> --json` prints a versioned

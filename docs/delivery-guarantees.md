@@ -175,7 +175,7 @@ A single poll cycle executes four distinct phases ([`src/poller.ts`](../src/poll
 ### Crash Point F: Second `SIGINT` / `SIGTERM` Force-Exit or Crash Mid-Disk-Write
 - **Effect**: Sending a second `SIGINT`/`SIGTERM` while shutdown is in progress triggers immediate `process.exit(130)` / `process.exit(143)` in [`src/index.ts`](../src/index.ts#L335-L341).
   - Because `saveCursors`, `deadLetter.persist`, and `writeStatusFile` all write to `<file>.tmp` and call `fs.rename(<file>.tmp, <file>)` ([`src/poller.ts`](../src/poller.ts#L1443-L1445), [`src/deadLetter.ts`](../src/deadLetter.ts#L146-L148), [`src/poller.ts`](../src/poller.ts#L1479-L1480)), an abrupt exit during a write never leaves a half-written live JSON file.
-  - Either the rename completed (new cursor is live) or it did not (previous cycle's cursor remains intact and a leftover `.tmp` file is overwritten on the next save).
+  - Either the rename completed (new cursor is live) or it did not (previous cycle's cursor remains intact). A failed write or rename removes its `.tmp` sibling; any temp file left by an abrupt crash is reported by name in a startup warning and left in place for operator inspection.
 
 ---
 

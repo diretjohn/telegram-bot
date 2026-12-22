@@ -43,6 +43,8 @@ import {
 } from "./generic-decode.js";
 import { getGenericDecoderCapabilityReport } from "./generic-decode.js";
 import type { EventQuarantine } from "./quarantine.js";
+import { scanJsonReplacer } from "./scan-json.js";
+export { scanJsonReplacer };
 
 export { USDC_UNIT };
 export { peekEventName, getGenericDecoderCapabilityReport, DEPTH_LIMIT_REASON, MAX_DECODED_COLLECTION_DEPTH, scValCollectionDepth };
@@ -2194,13 +2196,6 @@ export function buildRawEvent(input: RawEventInput): rpc.Api.EventResponse {
   } as unknown as rpc.Api.EventResponse;
 }
 
-/**
- * JSON replacer for `JSON.stringify` that keeps `bigint` values pipeable to
- * `jq` (which has no bigint type) while leaving every other field intact.
- */
-export function scanJsonReplacer(_key: string, value: unknown): unknown {
-  return typeof value === "bigint" ? value.toString() : value;
-}
 
 /**
  * Decode a raw base64 event and return a JSON-ready object.

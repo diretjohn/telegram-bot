@@ -263,7 +263,8 @@ describe("process exit codes from the built entry point", { concurrency: 3 }, ()
         const run = runEntry(env);
         const { code, output } = await run.settled;
         assert.equal(code, 3, output);
-        assert.match(output, /\[shutdown\] persistent RPC failure reached CONSECUTIVE_FAILURE_EXIT_THRESHOLD=2/);
+        assert.match(output, /consecutive poll cycles failed; requesting restart with exit code 3 \(threshold 2\)/);
+        assert.match(output, /\[shutdown\] persistent RPC failure; draining/);
         assert.ok((fakeRpc.stats().byMethod.getEvents ?? 0) >= 2, "poller must have retried getEvents");
         try {
           const cursor = JSON.parse(await readFile(path.join(dir, "cursor.json"), "utf8"));
@@ -276,9 +277,10 @@ describe("process exit codes from the built entry point", { concurrency: 3 }, ()
     );
   });
 
-  test("boundary: threshold 0 stays alive across RPC failures and drains cleanly on SIGTERM", async () => {
+  test("boundary: failures below the threshold stay alive and drain cleanly on SIGTERM", async () => {
     await withFixtures(
       async ({ env }) => {
+        env.CONSECUTIVE_FAILURE_EXIT_THRESHOLD = "5";
         const run = runEntry(env, { waitFor: "[poller] cycle #2" });
         try {
           await run.waitForOutput;

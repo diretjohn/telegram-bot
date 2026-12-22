@@ -87,6 +87,29 @@ export {
 };
 import type { Socket } from "node:net";
 
+import {
+  DECODE_OUTCOMES,
+  DECODE_SOURCES,
+  DecodeOutcomeStats,
+  type DecodeOutcome,
+  type DecodeOutcomeCounts,
+  type DecodeOutcomeSnapshot,
+  type DecodeSource,
+  getDecodeOutcomeStats,
+  renderDecodeOutcomePrometheusLines,
+} from "./stellar/decode-stats.js";
+
+export {
+  DECODE_OUTCOMES,
+  DECODE_SOURCES,
+  DecodeOutcomeStats,
+  type DecodeOutcome,
+  type DecodeOutcomeCounts,
+  type DecodeOutcomeSnapshot,
+  type DecodeSource,
+  getDecodeOutcomeStats,
+  renderDecodeOutcomePrometheusLines,
+};
 import { DEFAULT_HEALTH_SHUTDOWN_GRACE_MS } from "./config.js";
 
 // ── Metric types & label escaping ─────────────────────────────────────────────
@@ -466,6 +489,8 @@ export interface MetricsRegistry {
   /** Return any non-fatal warning from loading or persisting the reset marker. */
   resetMarkerWarning(): string | undefined;
 
+  /** Return a snapshot of bounded Soroban event decode outcome counters. */
+  decodeOutcomes(): DecodeOutcomeSnapshot;
   /**
    * Record one confirmed notification's end-to-end age in milliseconds, or `null`
    * when the source event lacked a valid ledger close time. Distinguishes missing
@@ -1108,6 +1133,13 @@ export function createMetrics(options?: MetricsOptions): MetricsRegistry {
       ),
     );
 
+    lines.push(
+      ...renderDecodeOutcomePrometheusLines(
+        `${METRICS_PREFIX}decode_outcomes_total`,
+        "Total Soroban event decode outcomes by bounded source and outcome.",
+      ),
+    );
+
     // Prometheus text format requires a trailing newline.
     return lines.join("\n") + "\n";
   }
@@ -1311,6 +1343,9 @@ export function createMetrics(options?: MetricsOptions): MetricsRegistry {
     },
     resetMarkerWarning(): string | undefined {
       return activeResetMarkerWarning;
+    },
+    decodeOutcomes(): DecodeOutcomeSnapshot {
+      return getDecodeOutcomeStats();
     },
     recordNotificationAge,
     serviceLevel,

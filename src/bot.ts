@@ -445,7 +445,6 @@ export {
   DEFAULT_MAX_RETRY_AFTER_MS,
   isBotBlockedError,
   isChatNotFoundError,
-  isTelegramAuthFailure,
   createSendLimiter,
   DEFAULT_MAX_CONCURRENT_SENDS,
   extractMessageId,

@@ -20,17 +20,18 @@ import {
   loadConfig,
   networkLabel,
 } from "./config.js";
+import { EXIT_RPC_PERSISTENT } from "./exitCodes.js";
 import { formatFeatureFlags } from "./notifications/featureFlags.js";
 import { auditEntry, createAuditLog } from "./audit.js";
 import { InstanceLockError } from "./instanceLock.js";
-import { attachConsole, createLogCapture, Logger, secretsFor } from "./logger.js";
 import {
-  createBot,
-  createNotifier,
-  isTelegramAuthFailure,
-  registerCommands,
-  type SendExtra,
-} from "./bot.js";
+  EXIT_BAD_TOKEN,
+  EXIT_ERROR,
+  isTelegramAuthenticationError,
+  telegramStartExitCode,
+} from "./exitCodes.js";
+import { attachConsole, createLogCapture, Logger, secretsFor } from "./logger.js";
+import { createBot, createNotifier, registerCommands, type SendExtra } from "./bot.js";
 import { validateCommandCatalogue } from "./commands/index.js";
 import { startHealthServer } from "./health.js";
 import { createPoller, waitForStartupHealth } from "./poller.js";
@@ -43,13 +44,7 @@ import type { MetricsServer } from "./metrics.js";
 import { boundText } from "./status.js";
 import { redactUrl, registerSecrets } from "./redact.js";
 import { createFollowStore } from "./subscriptions/store.js";
-import {
-  EXIT_BAD_TOKEN,
-  EXIT_ERROR,
-  EXIT_OK,
-  EXIT_RPC_PERSISTENT,
-  forcedSignalExitCode,
-} from "./exitCodes.js";
+import { forcedSignalExitCode } from "./exitCodes.js";
 
 /**
  * Installed before anything else can throw, so a rejection during startup is
@@ -72,14 +67,17 @@ function installProcessHandlers(): void {
       `[fatal] uncaught exception, exiting for restart: ${safeErrorMessage(err)}`,
       { action: "uncaught_exception" },
     );
-    process.exit(EXIT_ERROR);
+    process.exit(1);
   });
 }
 
 /** Redacted shutdown marker: what stopped the process, and nothing else. */
 function auditShutdownEntry(signal: string) {
   return auditEntry("shutdown", {
-    detail: `stopped by ${signal === "SIGTERM" ? "SIGTERM" : "SIGINT"}`,
+    detail:
+      signal === "SIGTERM" || signal === "SIGINT"
+        ? `stopped by ${signal}`
+        : `stopped after ${signal}`,
   });
 }
 
@@ -99,7 +97,7 @@ async function printStatus(): Promise<void> {
       `[status] no snapshot at ${config.statusFile}; is the bot running? ` +
         `(set STATUS_FILE to point at the running instance's file)`,
     );
-    process.exit(EXIT_ERROR);
+    process.exit(1);
   }
 
   try {
@@ -109,7 +107,7 @@ async function printStatus(): Promise<void> {
     console.log(JSON.stringify(parsed, null, 2));
   } catch (err) {
     console.error(`[status] snapshot is not valid JSON: ${boundText(String(err))}`);
-    process.exit(EXIT_ERROR);
+    process.exit(1);
   }
 }
 
@@ -268,7 +266,7 @@ async function main(): Promise<void> {
     console.error(
       `[fatal] network passphrase verification failed: ${safeErrorMessage(err)}`,
     );
-    process.exit(EXIT_ERROR);
+    process.exit(1);
   }
 
   // The bot needs the poller's status and the poller needs the bot's send path,
@@ -282,6 +280,11 @@ async function main(): Promise<void> {
 
   const atomEvents = new AtomEventRing(config.atomFeedMaxEntries);
   const audit = createAuditLog();
+  let shuttingDown = false;
+  let persistentRpcShutdownPending = false;
+  let persistentRpcShutdown = () => {
+    persistentRpcShutdownPending = true;
+  };
   audit.record(
     auditEntry("boot", {
       detail: `network=${networkLabel(config)} poll=${config.pollIntervalMs}ms`,
@@ -297,15 +300,16 @@ async function main(): Promise<void> {
           await bot.api.sendMessage(config.operatorTelegramUserId!, text);
         }
       : undefined,
-    onPersistentFailure: () => shutdown("rpc-persistent"),
     audit,
     metrics,
+    onPersistentRpcFailure: () => persistentRpcShutdown(),
   });
   const bot = createBot({
     config,
     status: () => poller.status(),
     recentEvents: () => poller.recentEvents(),
     recentClaimEvents: () => poller.recentClaimEvents(),
+    recentSquadEvents: () => poller.recentSquadEvents(),
     audit,
     metrics,
     pause: () => poller.pause(),
@@ -342,18 +346,7 @@ async function main(): Promise<void> {
 
   if (config.telegramWebhookUrl && webhookSecret !== null) {
     const webhookUrl = new URL("/telegram-webhook", config.telegramWebhookUrl).toString();
-    try {
-      await bot.api.setWebhook(webhookUrl, { secret_token: webhookSecret });
-    } catch (err: unknown) {
-      Logger.fatal(
-        "boot",
-        `[fatal] telegram setWebhook failed — check BOT_TOKEN: ` +
-          safeErrorMessage(err, [config.botToken]),
-        { action: "telegram_start_failed" },
-      );
-      await poller.stop();
-      process.exit(isTelegramAuthFailure(err) ? EXIT_BAD_TOKEN : EXIT_ERROR);
-    }
+    await bot.api.setWebhook(webhookUrl, { secret_token: webhookSecret });
     Logger.info("boot", `[boot] telegram ok, listening for webhooks at ${redactUrl(webhookUrl)}`, {
       telegramOk: true,
       mode: "webhook",
@@ -371,20 +364,16 @@ async function main(): Promise<void> {
           }),
       })
       .catch((err: unknown) => {
+        const exitCode = telegramStartExitCode(err);
         Logger.fatal(
           "boot",
           `[fatal] telegram long-polling failed — check BOT_TOKEN: ` +
             safeErrorMessage(err, [config.botToken]),
-          { action: "telegram_start_failed" },
+          { action: "telegram_start_failed", exitCode },
         );
-        void poller.stop().finally(() =>
-          process.exit(isTelegramAuthFailure(err) ? EXIT_BAD_TOKEN : EXIT_ERROR),
-        );
+        void poller.stop().finally(() => process.exit(exitCode));
       });
   }
-
-  let shuttingDown = false;
-  let lastSignal: "SIGINT" | "SIGTERM" = "SIGTERM";
 
   /**
    * First signal: drain. The poller stops scheduling, drops what it has not
@@ -395,32 +384,23 @@ async function main(): Promise<void> {
    * is still safe for the file itself (write-then-rename), and the cost is a
    * cold-ish resume bounded by the last completed cycle.
    */
-  const shutdown = (trigger: "SIGINT" | "SIGTERM" | "rpc-persistent") => {
-    const exitCode = trigger === "rpc-persistent" ? EXIT_RPC_PERSISTENT : EXIT_OK;
+  const shutdown = (signal: string, exitCode = 0) => {
+    // Only a repeated operator signal forces exit; an internal trigger during drain is a no-op.
+    if (shuttingDown && signal !== "SIGINT" && signal !== "SIGTERM") return;
     if (shuttingDown) {
-      const signal = lastSignal;
       Logger.warn("shutdown", `[shutdown] ${signal} received again during drain; forcing exit`, {
         signal,
         forced: true,
       });
-      process.exit(forcedSignalExitCode(signal));
+      process.exit(forcedSignalExitCode(signal === "SIGTERM" ? "SIGTERM" : "SIGINT"));
     }
     shuttingDown = true;
-    const signal = trigger === "SIGINT" || trigger === "SIGTERM" ? trigger : null;
-    if (signal !== null) {
-      Logger.info("shutdown", `[shutdown] ${signal} received, draining`, { signal });
-    } else {
-      Logger.fatal(
-        "shutdown",
-        `[shutdown] persistent RPC failure reached CONSECUTIVE_FAILURE_EXIT_THRESHOLD=` +
-          `${config.consecutiveFailureExitThreshold}; exiting with code ${exitCode} for a supervisor restart`,
-        {
-          action: "persistent_rpc_failure",
-          consecutiveFailures: poller.status().consecutiveFailures,
-          exitCode,
-        },
-      );
-    }
+    const isSignal = signal === "SIGINT" || signal === "SIGTERM";
+    Logger.info(
+      "shutdown",
+      `[shutdown] ${isSignal ? `${signal} received` : `${signal}; draining`}`,
+      isSignal ? { signal } : { reason: signal },
+    );
 
     // Transition readiness to false immediately before stopping polling so
     // supervisors stop routing probes/work while liveness stays 200 during drain.
@@ -428,13 +408,7 @@ async function main(): Promise<void> {
 
     // A clean-stop marker closes the audit window: anything after it belongs to
     // the next run, which is how an operator tells a crash from a restart.
-    poller.audit.record(
-      signal !== null
-        ? auditShutdownEntry(signal)
-        : auditEntry("shutdown", {
-            detail: `persistent RPC failure; exiting with code ${exitCode}`,
-          }),
-    );
+    poller.audit.record(auditShutdownEntry(signal));
 
     // The drain is already bounded by SHUTDOWN_TIMEOUT_MS; this covers the
     // teardown after it (health socket, grammy stop) so a wedged close cannot
@@ -447,7 +421,7 @@ async function main(): Promise<void> {
         `[shutdown] teardown still running after ${teardownBudgetMs}ms; exiting without it`,
         { teardownBudgetMs, action: "teardown_timeout" },
       );
-      process.exit(EXIT_ERROR);
+      process.exit(1);
     }, teardownBudgetMs);
     watchdog.unref();
 
@@ -520,7 +494,7 @@ async function main(): Promise<void> {
       // Flush last so entries recorded while stopping are persisted.
       await poller.flushAuditFile().catch(() => undefined);
       await Logger.flush().catch(() => undefined);
-      process.exit(trigger === "rpc-persistent" ? EXIT_RPC_PERSISTENT : EXIT_OK);
+      process.exit(exitCode);
     })();
   };
 
@@ -531,14 +505,11 @@ async function main(): Promise<void> {
   // graceful shutdown instead.
   poller.detachEarlySignalHandlers();
 
-  process.on("SIGINT", () => {
-    lastSignal = "SIGINT";
-    shutdown("SIGINT");
-  });
-  process.on("SIGTERM", () => {
-    lastSignal = "SIGTERM";
-    shutdown("SIGTERM");
-  });
+  persistentRpcShutdown = () => shutdown("persistent RPC failure", EXIT_RPC_PERSISTENT);
+  if (persistentRpcShutdownPending) persistentRpcShutdown();
+
+  process.on("SIGINT", () => shutdown("SIGINT"));
+  process.on("SIGTERM", () => shutdown("SIGTERM"));
 }
 
 main().catch((err: unknown) => {
@@ -549,8 +520,16 @@ main().catch((err: unknown) => {
     });
     process.exit(EXIT_ERROR);
   }
+  if (isTelegramAuthenticationError(err)) {
+    Logger.fatal(
+      "boot",
+      `[fatal] telegram startup failed — check BOT_TOKEN: ${safeErrorMessage(err)}`,
+      { action: "telegram_start_failed", exitCode: EXIT_BAD_TOKEN },
+    );
+    process.exit(EXIT_BAD_TOKEN);
+  }
   Logger.error("boot", `[boot] startup failed: ${safeErrorMessage(err)}`, {
     action: "startup_failed",
   });
-  process.exit(isTelegramAuthFailure(err) ? EXIT_BAD_TOKEN : EXIT_ERROR);
+  process.exit(EXIT_ERROR);
 });

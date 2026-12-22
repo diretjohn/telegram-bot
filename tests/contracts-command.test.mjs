@@ -227,6 +227,6 @@ test("registerCommands includes /contracts alongside the existing commands", asy
 
   assert.equal(calls.length, 1);
   const commands = calls[0].commands.map((c) => c.command);
-  assert.deepEqual(commands, ["start", "help", "about", "menu", "status", "events", "activity", "claim", "contracts", "filters", "health", "preview", "categories", "stats", "follow", "unfollow", "follows"]);
+  assert.deepEqual(commands, ["start", "help", "about", "menu", "status", "events", "activity", "claim", "closing", "contracts", "filters", "health", "preview", "categories", "stats", "follow", "unfollow", "follows"]);
   assert.equal(calls[0].scope, undefined);
 });

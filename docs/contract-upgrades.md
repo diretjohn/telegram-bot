@@ -44,7 +44,8 @@ All environment variables match [`src/config.ts`](../src/config.ts):
 | `SQUAD_CONTRACT_VERSION` | No | `v1` | `^[a-z0-9_.-]+$` (lowercased) | Decoder version for `mimir-squad` (e.g. `v1`, `v2`). |
 | `CURSOR_FILE` | No | `./data/cursor.json` | Path | File path for persisting last-seen event cursors. |
 | `START_LOOKBACK_LEDGERS` | No | `60` | Positive integer $\ge 0$ | Ledgers to scan behind the chain tip on cold start. |
-| `STELLAR_RPC_URL` | No | Testnet RPC URL | Valid HTTP(S) URL | Soroban RPC endpoint used for polling events. |
+| `STELLAR_RPC_URL` | No | Testnet RPC URL | HTTPS URL for non-loopback hosts; HTTP allowed for loopback or with `ALLOW_INSECURE_RPC=true` | Soroban RPC endpoint used for polling events. |
+| `ALLOW_INSECURE_RPC` | No | `false` | Boolean (`true`/`false`, `1`/`0`, `yes`/`no`) | Explicit opt-in for plain-http RPC URLs on a trusted private network only. |
 | `STELLAR_NETWORK` | No | `testnet` | `testnet` \| `mainnet` \| `futurenet` \| `custom` | Active network identifier. |
 
 ---

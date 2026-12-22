@@ -42,6 +42,7 @@ npm run scripts:check # fail when a package.json script points at a missing entr
 npm run typecheck     # no-emit TypeScript check (tsc -p tsconfig.json --noEmit)
 npm run build         # compile src/ -> dist/
 npm test              # build, then run every tests/*.test.mjs with node's built-in runner
+npm run test:coverage # run tests under c8 and enforce the coverage thresholds in package.json
 ```
 
 ### Root-level config files must be referenced
