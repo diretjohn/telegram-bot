@@ -188,6 +188,93 @@ export function splitTelegramMessage(
   return parts;
 }
 
+/** Options for {@link formatMarkdownListPages} and the list builders built on it. */
+export interface MarkdownListPagesOptions {
+  /**
+   * Maximum length in UTF-16 code units for each rendered page.
+   * Defaults to {@link TELEGRAM_MAX_MESSAGE_LENGTH} (4096).
+   */
+  maxLength?: number;
+  /**
+   * Optional row cap. Rows past it are dropped and replaced by one
+   * `…and N more` line. Unset (default) keeps every row and pages them instead.
+   */
+  maxRows?: number;
+}
+
+/** Collapse line breaks to single spaces so an untrusted value stays on its list row. */
+export function singleLine(text: string): string {
+  return text.replace(/[\r\n\u2028\u2029]+/g, " ");
+}
+
+function listPageHeader(title: string, page: number, totalPages: number): string {
+  return totalPages > 1 ? `${title} ${escapeMd(`(${page}/${totalPages})`)}` : title;
+}
+
+/**
+ * Render a titled MarkdownV2 list as one or more Telegram-bounded pages.
+ *
+ * - `title` and every row must already be MarkdownV2-escaped, and each row
+ *   must be a single line (no `\n`); a multi-line row throws `RangeError`.
+ * - When `title`, a blank line and every row fit in `maxLength`, returns one
+ *   page that is exactly `[title, "", ...rows].join("\n")`.
+ * - Otherwise the rows are split with {@link splitTelegramMessage} under a
+ *   budget that leaves room for the widest page header. Every row fits that
+ *   budget, so the splitter only cuts at the newlines between rows: a row, and
+ *   so every MarkdownV2 escape and entity inside it, is never cut in half.
+ *   Each page repeats the title with a `(page/total)` counter.
+ * - `maxRows`, when set, caps the rows before paging and appends an
+ *   `…and N more` line for the rest.
+ * - Throws `RangeError` if `maxLength` or `maxRows` is invalid, or if
+ *   `maxLength` is too small for the page header plus the longest row.
+ */
+export function formatMarkdownListPages(
+  title: string,
+  rows: readonly string[],
+  options: MarkdownListPagesOptions = {},
+): string[] {
+  const limit = options.maxLength ?? TELEGRAM_MAX_MESSAGE_LENGTH;
+  if (!Number.isFinite(limit) || limit < 1) {
+    throw new RangeError(`formatMarkdownListPages maxLength must be >= 1, got ${limit}`);
+  }
+  const maxLength = Math.floor(limit);
+
+  let lines = [...rows];
+  if (options.maxRows !== undefined) {
+    const { maxRows } = options;
+    if (!Number.isInteger(maxRows) || maxRows < 0) {
+      throw new RangeError(`formatMarkdownListPages maxRows must be an integer >= 0, got ${maxRows}`);
+    }
+    const hidden = lines.length - maxRows;
+    if (hidden > 0) {
+      lines = lines.slice(0, maxRows);
+      lines.push(`_${escapeMd(`…and ${hidden} more`)}_`);
+    }
+  }
+
+  if (lines.some((line) => /[\r\n]/.test(line))) {
+    throw new RangeError("formatMarkdownListPages rows must be single lines");
+  }
+
+  const single = [title, "", ...lines].join("\n");
+  if (utf16Length(single) <= maxLength) return [single];
+
+  // The page count can never exceed the row count, so this header is the widest any page gets.
+  const reserve = utf16Length(listPageHeader(title, lines.length, lines.length)) + 2; // "\n\n"
+  const bodyLimit = maxLength - reserve;
+  const longestRow = lines.reduce((max, line) => Math.max(max, utf16Length(line)), 0);
+  if (bodyLimit < 1 || longestRow > bodyLimit) {
+    throw new RangeError(
+      `formatMarkdownListPages maxLength ${maxLength} cannot fit the page header and a complete row`,
+    );
+  }
+
+  const chunks = splitTelegramMessage(lines.join("\n"), bodyLimit);
+  return chunks.map(
+    (chunk, index) => `${listPageHeader(title, index + 1, chunks.length)}\n\n${chunk}`,
+  );
+}
+
 /**
  * Best-effort text for an unknown thrown value, without assuming it is an
  * `Error`. The SDK throws Soroban JSON-RPC failures as plain

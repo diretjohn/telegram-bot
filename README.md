@@ -1271,6 +1271,12 @@ the cursor file if you want an exact resume point.
   poller's send path and `/status` (and other MarkdownV2 replies) share this
   splitter so a long status or a rare oversized event never fails with
   "message is too long".
+- **Closing-soon and leaderboard lists** have page-aware builders,
+  `closingSoonMessages()` and `leaderboardMessages()`. They split on whole rows
+  (never inside a MarkdownV2 escape or entity), repeat the title with
+  `(page/total)` on every page of a multi-page list, and accept
+  `{ maxLength, maxRows }`. `maxRows` keeps the top rows and adds an
+  `…and N more` line. A list that fits is returned unchanged as one page.
 
 ## Health endpoint
 

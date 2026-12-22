@@ -6,7 +6,31 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+### Fixed
+
+**Durable state writes across power loss** (#1322)
+
+- The cursor, counters, cursor backup metadata and message-index writers now
+  fsync the temp file before the rename and fsync the directory after it
+  (`writeFileDurable` in `src/utils/durable-write.ts`), so a power loss can no
+  longer leave an empty or truncated state file behind a committed rename.
+  Directory fsync is best-effort on platforms that do not support it (Windows,
+  some network file systems). File formats and temp-file names are unchanged;
+  see `docs/state-files.md`. Covered by `tests/durable-write.test.mjs`.
+
 ### Added
+
+**Bounded closing-soon and leaderboard messages**
+
+- `closingSoonMessages(markets, nowMs, options?)` and `leaderboardMessages(rows, options?)`
+  return Telegram-bounded MarkdownV2 pages (each at most 4096 characters). Pages hold whole
+  rows only, so no MarkdownV2 escape or entity is cut in half; every page of a multi-page
+  list repeats the title with `(page/total)`, and leaderboard ranks keep counting across pages.
+  `options.maxLength` sets the page budget; `options.maxRows` caps the list with an
+  `…and N more` line. A list that fits comes back as one page identical to the existing
+  singular builder. Built on the new `formatMarkdownListPages()` in
+  `src/notifications/format.ts`, which uses `splitTelegramMessage()`. Covered by
+  `tests/list-pages.test.mjs`.
 
 **`/closing [horizon]` command** (#1291)
 
@@ -212,6 +236,15 @@ All notable changes to this project are documented here.
 
 ### Changed
 
+- `closingSoonMessage()` / `leaderboardMessage()` now flatten line breaks inside a market
+  question or challenger address to a space, so an untrusted value cannot split its row or fake
+  extra rows. Output for single-line values is unchanged.
+- `src/notifications/format.ts`: removed duplicated `FormatDigestPagesOptions`, `DigestEntry`
+  and `formatDigestPages` declarations and an orphaned completeness-based `digestHeader` that
+  shadowed the paged one, added the missing `DigestPeriodCompleteness` type import, and defined
+  the `utf16Length` helper `splitTelegramMessage()` called but nothing declared. Without these the
+  module did not compile or load. Completeness labels in `formatDigest` headers are not wired up
+  on this baseline (see `tests/digest-grouping.test.mjs`); that is left for a separate fix.
 - `clip()` in `src/notifications/format.ts` is now `export`ed (was a module-private
   function). No callers outside the module existed before; making it exported enables direct
   testing without duplication.

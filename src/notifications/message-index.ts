@@ -8,8 +8,10 @@
  * Corrupt files on load are moved aside (quarantined) rather than fatal.
  */
 
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename } from "node:fs/promises";
 import path from "node:path";
+
+import { writeFileDurable } from "../utils/durable-write.js";
 
 export const DEFAULT_MESSAGE_INDEX_CAPACITY = 1000;
 export const MESSAGE_INDEX_SCHEMA_VERSION = 1;
@@ -277,8 +279,7 @@ export class MessageIndex {
     try {
       await mkdir(path.dirname(this.filePath), { recursive: true });
       const tmp = `${this.filePath}.tmp-${process.pid}-${this.now()}`;
-      await writeFile(tmp, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
-      await rename(tmp, this.filePath);
+      await writeFileDurable(this.filePath, tmp, `${JSON.stringify(payload, null, 2)}\n`);
     } catch (err) {
       console.error(
         `[message-index] could not persist index to ${this.filePath}: ${err instanceof Error ? err.message : String(err)}`,
